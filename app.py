@@ -42,14 +42,16 @@ class ChatRequest(BaseModel):
     message: str
     session_id: str = "default_session"
 
+
 @app.get("/health")
 async def health():
     return {
-        "status": "ok", 
+        "status": "ok",
         "vector_store": "loaded",
-        "websocket_path": "/llm-websocket",
+        "websocket_path": "/llm-websocket/{call_id}",
         "protocol": "retell-custom-llm"
     }
+
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
@@ -67,56 +69,60 @@ async def chat(request: ChatRequest):
         logger.error(f"Error in /chat: {str(e)}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
 
+
 # 5. RETELL CUSTOM LLM WEBSOCKET
-@app.websocket("/llm-websocket")
-async def websocket_endpoint(websocket: WebSocket):
+@app.websocket("/llm-websocket/{call_id}")
+async def websocket_endpoint(websocket: WebSocket, call_id: str):
     await websocket.accept()
-    logger.info("☎️ Retell WebSocket connected")
-    
-    current_call_id = None
-    
+    logger.info(f"☎️ Retell WebSocket connected: {call_id}")
+
     try:
         while True:
-            # Receive message from Retell
             message = await websocket.receive_text()
             try:
                 data = json.loads(message)
             except json.JSONDecodeError:
-                logger.error("❌ Received malformed JSON from Retell")
+                logger.error("❌ Malformed JSON from Retell")
                 continue
 
             interaction_type = data.get("interaction_type")
-            logger.info(f"📩 Interaction received: {interaction_type}")
+            logger.info(f"📩 Interaction: {interaction_type}")
 
             if interaction_type == "call_details":
-                current_call_id = data.get("call", {}).get("call_id")
-                logger.info(f"🆔 Call Started: {current_call_id}")
-                # Acknowledge call details (empty response as per protocol)
-                continue
+                logger.info(f"🆔 Call details received for: {call_id}")
+                # Send welcome message immediately when call starts
+                welcome = {
+                    "response_type": "response",
+                    "response_id": 0,
+                    "content": "Hello! This is Maya calling from E16 AI. Is this a good time to talk about how we help companies with immersive training solutions?",
+                    "content_complete": True,
+                    "end_call": False
+                }
+                await websocket.send_text(json.dumps(welcome))
+                logger.info("👋 Welcome message sent")
 
             elif interaction_type == "response_required":
                 transcript = data.get("transcript", [])
                 response_id = data.get("response_id")
-                
+
                 if not transcript:
                     continue
-                
+
                 # Get last user message
                 last_user_message = ""
                 for entry in reversed(transcript):
                     if entry.get("role") == "user":
                         last_user_message = entry.get("content", "")
                         break
-                
+
                 if not last_user_message:
                     continue
 
                 logger.info(f"🗣️ User said: {last_user_message}")
-                
-                # Get response from Maya's 3-tier system
-                res = get_response(last_user_message, current_call_id or "retell_call", vector_store)
-                
-                # Send formatted response back to Retell
+
+                # Get response from 3-tier system
+                res = get_response(last_user_message, call_id, vector_store)
+
                 response_msg = {
                     "response_type": "response",
                     "response_id": response_id,
@@ -124,20 +130,20 @@ async def websocket_endpoint(websocket: WebSocket):
                     "content_complete": True,
                     "end_call": False
                 }
-                
+
                 await websocket.send_text(json.dumps(response_msg))
-                logger.info(f"📤 Sent Tier {res['tier']} response")
+                logger.info(f"📤 Tier {res['tier']} response sent")
 
             elif interaction_type == "ping":
-                # Handle Retell keepalives if necessary
                 await websocket.send_text(json.dumps({"response_type": "pong"}))
 
     except WebSocketDisconnect:
-        logger.info(f"🔌 WebSocket disconnected for call: {current_call_id}")
+        logger.info(f"🔌 Disconnected: {call_id}")
     except Exception as e:
         logger.error(f"❌ WebSocket error: {str(e)}")
     finally:
-        logger.info("🏁 Closing WebSocket session")
+        logger.info(f"🏁 Session closed: {call_id}")
+
 
 if __name__ == '__main__':
     import uvicorn
