@@ -42,7 +42,6 @@ class ChatRequest(BaseModel):
     message: str
     session_id: str = "default_session"
 
-
 @app.get("/health")
 async def health():
     return {
@@ -51,7 +50,6 @@ async def health():
         "websocket_path": "/llm-websocket/{call_id}",
         "protocol": "retell-custom-llm"
     }
-
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
@@ -69,6 +67,26 @@ async def chat(request: ChatRequest):
         logger.error(f"Error in /chat: {str(e)}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
 
+# DIAGNOSTIC ENDPOINT: Test Chroma scores directly
+@app.post("/debug/chroma")
+async def debug_chroma(request: ChatRequest):
+    try:
+        results = vector_store.similarity_search_with_score(request.message, k=3)
+        return {
+            "query": request.message,
+            "results": [
+                {
+                    "distance": float(score),
+                    "content_length": len(doc.page_content),
+                    "content_preview": doc.page_content[:100],
+                    "source": doc.metadata.get("source", "unknown")
+                }
+                for doc, score in results
+            ]
+        }
+    except Exception as e:
+        logger.error(f"Debug error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 # 5. RETELL CUSTOM LLM WEBSOCKET
 @app.websocket("/llm-websocket/{call_id}")
@@ -90,7 +108,6 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
 
             if interaction_type == "call_details":
                 logger.info(f"🆔 Call details received for: {call_id}")
-                # Send welcome message immediately when call starts
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
@@ -104,25 +121,23 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
             elif interaction_type == "response_required":
                 transcript = data.get("transcript", [])
                 response_id = data.get("response_id")
-
+                
                 if not transcript:
                     continue
-
-                # Get last user message
+                
                 last_user_message = ""
                 for entry in reversed(transcript):
                     if entry.get("role") == "user":
                         last_user_message = entry.get("content", "")
                         break
-
+                
                 if not last_user_message:
                     continue
 
                 logger.info(f"🗣️ User said: {last_user_message}")
-
-                # Get response from 3-tier system
+                
                 res = get_response(last_user_message, call_id, vector_store)
-
+                
                 response_msg = {
                     "response_type": "response",
                     "response_id": response_id,
@@ -130,7 +145,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                     "content_complete": True,
                     "end_call": False
                 }
-
+                
                 await websocket.send_text(json.dumps(response_msg))
                 logger.info(f"📤 Tier {res['tier']} response sent")
 
@@ -143,7 +158,6 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
         logger.error(f"❌ WebSocket error: {str(e)}")
     finally:
         logger.info(f"🏁 Session closed: {call_id}")
-
 
 if __name__ == '__main__':
     import uvicorn

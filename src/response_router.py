@@ -1,4 +1,3 @@
-
 import re
 import os
 import logging
@@ -179,9 +178,13 @@ Move every conversation toward understanding their industry, their pain point, a
 
 def clean_for_voice(text: str) -> str:
     """Remove bullet points, numbering, and formatting for voice output."""
+    # Remove leading numbers like '2. ' or '3) ' or '1. ' at the start of text
     text = re.sub(r'^\s*[\d\.\)]+\s*', '', text, flags=re.MULTILINE)
+    # Remove bullet points like '- ' or '* '
     text = re.sub(r'^\s*[\-\*\u2022]\s*', '', text, flags=re.MULTILINE)
+    # Remove markdown bold/italics
     text = re.sub(r'\*\*|__', '', text)
+    # Clean up extra newlines and whitespace
     text = " ".join(text.split())
     return text.strip()
 
@@ -199,18 +202,31 @@ def match_regex(message: str) -> Optional[str]:
 def try_direct_retrieval(message: str, vector_store) -> Optional[str]:
     """Tier 2: Return knowledge base chunk directly if confidence is high."""
     try:
-        results = vector_store.similarity_search_with_score(message, k=1)
+        # Retrieve top 2 chunks for better coverage
+        results = vector_store.similarity_search_with_score(message, k=2)
         if not results:
             return None
 
+        # Pick the best scoring chunk (lowest L2 distance)
         doc, distance = results[0]
-        logger.info(f"Tier 2 distance: {distance:.3f}")
+        content = doc.page_content.strip()
+        
+        # LOGGING: Vital for tuning
+        logger.info(f"Tier 2 best distance: {distance:.3f} | content length: {len(content)}")
 
-        # Lower distance = better match (L2 distance)
-        # Only return if match is strong AND chunk is short enough to speak
-        if distance <= 0.45 and len(doc.page_content.strip()) < 200:
-            logger.info("Tier 2 hit: returning chunk directly")
-            return clean_for_voice(doc.page_content.strip())
+        # FIX 1: Loosened threshold (0.85) and increased length (350)
+        if distance <= 0.85:
+            if len(content) <= 350:
+                logger.info("Tier 2 hit: returning full chunk")
+                return clean_for_voice(content)
+            else:
+                # FIX 5: Trim to first 2 sentences if too long but relevant
+                logger.info("Tier 2 hit: content too long, trimming to 2 sentences")
+                sentences = content.split('. ')
+                trimmed = '. '.join(sentences[:2])
+                if not trimmed.endswith('.'):
+                    trimmed += '.'
+                return clean_for_voice(trimmed)
 
     except Exception as e:
         logger.error(f"Tier 2 error: {e}")
@@ -268,22 +284,9 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
 
 def get_retell_response(data: Dict[str, Any], vector_store) -> Dict[str, Any]:
-    """
-    Parses Retell webhook and returns Retell-compatible response.
-
-    Retell sends:
-    {
-        "interaction_type": "response_required",
-        "call_id": "abc123",
-        "transcript": [
-            {"role": "agent", "content": "Hello..."},
-            {"role": "user", "content": "What do you do?"}
-        ]
-    }
-    """
+    """Parses Retell webhook and returns Retell-compatible response."""
     interaction_type = data.get("interaction_type", "")
 
-    # Ignore pings and keepalives
     if interaction_type != "response_required":
         return {"response": "", "metadata": {}}
 
