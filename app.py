@@ -22,7 +22,7 @@ else:
 
 # 3. LOCAL IMPORTS
 from src.embeddings import get_vector_store
-from src.response_router import get_response
+from src.response_router import get_response, SESSION_HISTORY # Imported SESSION_HISTORY
 
 # 4. FASTAPI SETUP
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -67,7 +67,6 @@ async def chat(request: ChatRequest):
         logger.error(f"Error in /chat: {str(e)}")
         raise HTTPException(status_code=500, detail="Internal Server Error")
 
-# DIAGNOSTIC ENDPOINT: Test Chroma scores directly
 @app.post("/debug/chroma")
 async def debug_chroma(request: ChatRequest):
     try:
@@ -125,12 +124,17 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 if not transcript:
                     continue
                 
-                last_user_message = ""
-                for entry in reversed(transcript):
-                    if entry.get("role") == "user":
-                        last_user_message = entry.get("content", "")
-                        break
-                
+                # SEED SESSION HISTORY FROM TRANSCRIPT
+                if call_id not in SESSION_HISTORY:
+                    SESSION_HISTORY[call_id] = [
+                        {"role": entry["role"], "content": entry["content"]}
+                        for entry in transcript[:-1] # all but the last one (which we process below)
+                        if entry.get("content")
+                    ]
+                    logger.info(f"🧠 Seeded memory with {len(SESSION_HISTORY[call_id])} past exchanges")
+
+                # Get current message
+                last_user_message = transcript[-1].get("content", "").strip()
                 if not last_user_message:
                     continue
 
