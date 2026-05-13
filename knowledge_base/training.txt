@@ -1,0 +1,29 @@
+E16 AI provides training and educational programs related to immersive technologies and Artificial Intelligence.
+
+Training Areas:
+
+1. AR and VR Development
+- Augmented Reality development
+- Virtual Reality application development
+- XR application workflows
+- Unity-based immersive development
+
+2. Artificial Intelligence and Machine Learning
+- AI fundamentals
+- Machine Learning concepts
+- AI-powered application development
+- Intelligent systems design
+
+3. Spatial AI and Immersive Technologies
+- Spatial computing concepts
+- Interactive 3D systems
+- Immersive user experiences
+- Spatial interaction design
+
+4. Industry-Oriented Learning
+- Practical project-based training
+- Enterprise-focused immersive technologies
+- Real-world AI implementation workflows
+- Innovation-driven technical learning
+
+The company focuses on helping learners and professionals understand next-generation immersive and AI technologies through practical experiences.

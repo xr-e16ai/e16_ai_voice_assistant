@@ -1,0 +1,24 @@
+E16 AI has worked on immersive technology and AI-based projects across multiple domains.
+
+Sample Project Areas:
+
+1. Educational Simulations
+E16 AI develops immersive educational simulations that improve student engagement and practical learning experiences.
+
+2. VR Factory Safety Training
+The company builds Virtual Reality safety training systems for industrial and enterprise environments.
+
+3. AR Maintenance Systems
+E16 AI develops Augmented Reality-based maintenance assistance systems to improve operational efficiency.
+
+4. Medical and Healthcare XR Applications
+The company creates immersive healthcare and medical visualization experiences using XR technologies.
+
+5. Interactive 3D Web Experiences
+E16 AI develops WebGL-powered 3D immersive platforms for interactive digital experiences.
+
+6. Enterprise XR Solutions
+The company provides immersive enterprise solutions for collaboration, visualization, onboarding, and workflow optimization.
+
+7. AI and Spatial Computing Projects
+E16 AI integrates Artificial Intelligence and Spatial AI technologies into immersive digital systems.

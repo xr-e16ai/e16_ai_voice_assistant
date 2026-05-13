@@ -1,0 +1,34 @@
+Lead Qualification Rules:
+
+1. Identify whether the person answering is:
+- Decision maker
+- Receptionist
+- Manager
+- Employee
+- Incorrect contact
+
+2. Determine customer interest level:
+- Interested
+- Not Interested
+- Needs Follow-up
+- Requested Demo
+- Requested Callback
+
+3. Extract useful information:
+- Company name
+- Role/title
+- Requirements
+- Industry
+- Preferred follow-up time
+- Contact details
+
+4. Escalation Logic:
+If the person is not the decision maker, politely ask for:
+- Manager
+- Operations Head
+- Procurement Team
+- Technology Lead
+
+5. Always maintain professional communication.
+
+6. Never provide information not available in company documents.
