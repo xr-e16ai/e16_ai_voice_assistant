@@ -21,7 +21,8 @@ def ingest_documents():
     # 1. Setup Paths
     project_root = get_project_root()
     kb_path = os.path.join(project_root, "knowledge_base")
-    db_path = os.path.join(project_root, "chroma_db")
+    # UPDATED to vector_store for consistency
+    db_path = os.path.join(project_root, "vector_store")
 
     # 2. CLEAR OLD DATABASE
     if os.path.exists(db_path):
@@ -42,11 +43,11 @@ def ingest_documents():
     pdf_docs = pdf_loader.load()
     docs.extend(pdf_docs)
 
-    # 4. PRECISE SPLITTING (Targeting bullet points and small sections)
+    # 4. PRECISE SPLITTING
     text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=300,        # Much smaller chunks for precision
-        chunk_overlap=30,      # Small overlap to keep context but prevent bloat
-        separators=["\n\n", "\n", ". ", " ", ""] # Split at newlines first!
+        chunk_size=300,
+        chunk_overlap=30,
+        separators=["\n\n", "\n", ". ", " ", ""]
     )
     all_splits = text_splitter.split_documents(docs)
     print(f"  ✂️  Split into {len(all_splits)} precision chunks")

@@ -22,9 +22,9 @@ def get_embeddings():
     )
 
 def get_vector_store():
-    persist_directory = os.path.join(os.path.dirname(os.path.dirname(__file__)), "chroma_db")
+    # UPDATED to vector_store for consistency
+    persist_directory = os.path.join(os.path.dirname(os.path.dirname(__file__)), "vector_store")
     
-    # We use get_embeddings() here to ensure the API key is forced into the environment
     return Chroma(
         persist_directory=persist_directory,
         embedding_function=get_embeddings()
