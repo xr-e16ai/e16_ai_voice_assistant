@@ -16,6 +16,7 @@ cryptography==48.0.0
 dataclasses-json==0.6.7
 dateparser==1.4.0
 distro==1.9.0
+docx2txt==0.9
 durationpy==0.10
 fastapi==0.136.1
 filelock==3.29.0
