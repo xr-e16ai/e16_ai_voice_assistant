@@ -81,7 +81,11 @@ class IntentClassifier:
             logger.error(f"❌ Intent Embedding API Error: {e}. AI will continue with reduced intent accuracy.")
 
     def detect(self, message: str) -> Dict[str, Any]:
-        query_vector = self.embeddings.embed_query(message)
+        try:
+            query_vector = self.embeddings.embed_query(message)
+        except Exception as e:
+            logger.error(f"⚠️ Intent Embedding API Error (likely daily rate limit): {e}")
+            return {"intent": "other", "confidence": 0.5}
         best_intent = "other"
         best_score = 0
         
@@ -563,8 +567,12 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             search_query = message
             if history:
                 search_query = f"{history[-1]['content']} {message}"
-            docs = vector_store.similarity_search(search_query, k=4)
-            context = "\n".join(doc.page_content[:400] for doc in docs)
+            try:
+                docs = vector_store.similarity_search(search_query, k=4)
+                context = "\n".join(doc.page_content[:400] for doc in docs)
+            except Exception as search_err:
+                logger.error(f"⚠️ Vector search failed (likely API quota limit): {search_err}")
+                context = "The primary knowledge base is temporarily offline due to API quota limits. Answer the user based on history and standard sales assistant guidelines. E16 AI specializes in AR, VR, Mixed Reality (MR), and Spatial AI solutions for enterprise and education."
         
         # 9. STATE TRANSITION (SLOT-BASED)
         # Only move to BOOKED if we have name, email, company, and location
