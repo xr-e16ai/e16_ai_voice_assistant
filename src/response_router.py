@@ -140,7 +140,7 @@ FAQ_PATTERNS = [
             r"\bwhat does (the company|your company) do\b",
             r"\bwhat do you guys do\b",
         ],
-        "answer": "I'm the AI assistant from E16 AI. We build Extended Reality and Spatial AI solutions for enterprise training and productivity. What industry are you in?"
+        "answer": "We are E16 AI XR Technology Pvt Ltd, a company specializing in Extended Reality (XR), Artificial Intelligence (AI), Machine Learning (ML), and Spatial AI solutions. What industry are you in?"
     },
     {
         "patterns": [
@@ -148,7 +148,7 @@ FAQ_PATTERNS = [
             r"am i (talking|speaking) to (an? )?(ai|bot|human)",
             r"are you real",
         ],
-        "answer": "I'm the AI assistant from E16 AI. We build Extended Reality and Spatial AI solutions for enterprise training and productivity. What industry are you in?"
+        "answer": "I'm the AI assistant from E16 AI. We build Extended Reality (XR), AI, and Spatial AI solutions for education and enterprise organizations. What industry are you in?"
     },
     {
         "patterns": [
