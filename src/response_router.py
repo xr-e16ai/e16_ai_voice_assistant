@@ -122,6 +122,14 @@ FOLLOW_UP_KEYWORDS = [
 FAQ_PATTERNS = [
     {
         "patterns": [
+            r"\bhi\b",
+            r"\bhello\b",
+            r"\bhey\b",
+        ],
+        "answer": "Hello! I'm the AI assistant from E16 AI. We build Extended Reality (XR), AI, and Spatial AI solutions for education and enterprise organizations. Can you tell me a little about your organization?"
+    },
+    {
+        "patterns": [
             r"\bwho are you\b",
             r"\bwho r u\b",
             r"\bwho('s| is) this\b",
