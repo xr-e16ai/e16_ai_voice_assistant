@@ -279,7 +279,7 @@ def try_direct_retrieval(message: str, vector_store) -> Optional[str]:
         # Log distance for visibility
         logger.info(f"Tier 2 attempt: distance={distance:.3f}")
 
-        if distance <= 0.85 and not is_robotic_list(content):
+        if distance <= 0.55 and not is_robotic_list(content):
             GARBAGE_PHRASES = [
                 "eager to discuss",
                 "explore collaboration",
