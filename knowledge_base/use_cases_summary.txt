@@ -1,0 +1,28 @@
+
+E16 AI Specialisation and Capabilities
+Core Expertise:
+- Extended Reality Training Solutions (AR, VR, MR)
+- 3D and 2D Simulations for mobile and desktop devices
+- LLM-based Generative AI virtual characters for enhanced training
+- Collaborative multi-user environment sharing solutions
+- Spatial AI integration with real-world environments
+
+Platform Support:
+- iOS, Mac, Android, Windows
+- Meta Quest, Lenovo VRX, Snapdragon Spaces, Apple Vision Pro
+
+Key Advantages:
+- Device agnostic — same experience across PC, mobile, laptop, or XR devices
+- Low cost, high quality delivery
+- 150+ team of 3D and subject matter experts
+- 14+ years of XR development experience
+
+Industries Served:
+- Manufacturing and Industrial
+- Marine and Shipping
+- Oil and Gas
+- Defence
+- Healthcare and Medical
+- Education and Training
+- Retail and Automobile
+EOF

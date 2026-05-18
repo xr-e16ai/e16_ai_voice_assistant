@@ -11,14 +11,14 @@ load_dotenv()
 logger = logging.getLogger("Embeddings")
 
 class GeminiGenAIEmbeddings(Embeddings):
-    def __init__(self, model: str = "models/gemini-embedding-001", api_key: str = None):
+    def __init__(self, model: str = "models/gemini-embedding-2", api_key: str = None):
         self.model = model
         self.client = genai.Client(api_key=api_key)
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         response = self.client.models.embed_content(
             model=self.model,
-            contents=texts,
+            contents=[{"parts": [{"text": t}]} for t in texts],
         )
         return [e.values for e in response.embeddings]
 
@@ -32,7 +32,7 @@ class GeminiGenAIEmbeddings(Embeddings):
 def get_embeddings():
     api_key = os.getenv("GOOGLE_API_KEY")
     return GeminiGenAIEmbeddings(
-        model="models/gemini-embedding-001",
+        model="models/gemini-embedding-2",
         api_key=api_key
     )
 
