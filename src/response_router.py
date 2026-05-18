@@ -206,13 +206,26 @@ GOAL: Confirm final details. Tell the user that our team will reach out shortly 
 """
 
     if state == "MEETING_SCHEDULING":
+        slots = session.get("slots", {})
+        collected = {k: v for k, v in slots.items() if v}
         missing = [k for k, v in slots.items() if not v]
+
         return base_rules + f"""
-STATE: MEETING SCHEDULING (Collecting contact details for team follow-up).
-GOAL: Collect missing contact details: {", ".join(missing)} so our team can reach out to schedule the meeting.
-RULE: Do not ask for or try to schedule specific days or times. The human team will handle actual scheduling. Simply collect name, email, company, and location.
-RULE: If the user asks an informational question or for more details, ANSWER it fully first using the context. Then, once answered, gently remind them that you are collecting their contact info so our team can follow up.
-CRITICAL: Do not ignore direct questions.
+STATE: MEETING SCHEDULING.
+
+ALREADY COLLECTED (DO NOT ASK FOR THESE AGAIN):
+{collected if collected else "Nothing yet"}
+
+STILL NEEDED:
+{missing if missing else "All collected — confirm and close"}
+
+RULES:
+- NEVER ask for information already in ALREADY COLLECTED above
+- Only ask for ONE missing item at a time
+- If all slots are filled, confirm everything and say the team will follow up
+- Confirmation format: "Perfect! I have your name as [name], email as [email], 
+  company as [company] in [location]. Our team will reach out within 24 hours!"
+- After confirming, set end_call to true
 """
 
     # Default: ACTIVE_DISCOVERY
