@@ -14,8 +14,99 @@ logger = logging.getLogger("ResponseRouter")
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 GROQ_MODEL = "llama-3.1-8b-instant" 
 
-# IN-MEMORY SESSION STORAGE
-SESSION_HISTORY: Dict[str, List[Dict[str, str]]] = {}
+import dateparser
+import numpy as np
+import pickle
+from src.embeddings import get_embeddings
+
+# IN-MEMORY SESSION STORAGE (Designed for Redis swapping)
+class SessionStore:
+    def __init__(self):
+        self.data = {}
+
+    def get(self, session_id: str) -> Dict[str, Any]:
+        if session_id not in self.data:
+            self.data[session_id] = {
+                "history": [],
+                "state": "ACTIVE_DISCOVERY",
+                "slots": {"name": None, "email": None, "company": None, "location": None},
+                "finalized": False,
+                "discovery_count": 0
+            }
+        return self.data[session_id]
+
+    def save(self, session_id: str, session: Dict[str, Any]):
+        self.data[session_id] = session
+
+session_store = SessionStore()
+
+INTENT_EXAMPLES = {
+    "schedule_meeting": [
+        "book a call", "schedule a demo", "can we connect", "let's discuss further",
+        "can someone reach out", "can we talk next week", "setup a meeting", "would love a demo",
+        "how about next week", "does tuesday work", "at 3pm tomorrow"
+    ],
+    "goodbye": [
+        "bye", "talk later", "thanks", "see you", "goodbye", "nothing else", "perfect"
+    ],
+    "discovery": [
+        "tell me more", "explain that", "give me details", "how does it work",
+        "what projects have you done", "tell me about eduverse", "how do you help"
+    ]
+}
+
+class IntentClassifier:
+    def __init__(self):
+        self.embeddings = get_embeddings()
+        self.intent_vectors = {}
+        self._build_vectors()
+
+    def _build_vectors(self):
+        cache_path = "intent_cache.pkl"
+        if os.path.exists(cache_path):
+            with open(cache_path, "rb") as f:
+                self.intent_vectors = pickle.load(f)
+            return
+
+        logger.info("📡 Embedding intent examples (API call)...")
+        try:
+            for intent, examples in INTENT_EXAMPLES.items():
+                vectors = self.embeddings.embed_documents(examples)
+                self.intent_vectors[intent] = vectors
+            
+            with open(cache_path, "wb") as f:
+                pickle.dump(self.intent_vectors, f)
+            logger.info("✅ Intent vectors cached to disk")
+        except Exception as e:
+            logger.error(f"❌ Intent Embedding API Error: {e}. AI will continue with reduced intent accuracy.")
+
+    def detect(self, message: str) -> Dict[str, Any]:
+        query_vector = self.embeddings.embed_query(message)
+        best_intent = "other"
+        best_score = 0
+        
+        for intent, vectors in self.intent_vectors.items():
+            for vector in vectors:
+                # Cosine similarity
+                score = np.dot(query_vector, vector) / (np.linalg.norm(query_vector) * np.linalg.norm(vector))
+                if score > best_score:
+                    best_score = score
+                    best_intent = intent
+        
+        logger.info(f"🎯 Semantic Intent: {best_intent} ({best_score:.3f})")
+        return {"intent": best_intent, "confidence": float(best_score)}
+
+intent_classifier = IntentClassifier()
+
+ENDING_KEYWORDS = [
+    "thanks", "thank you", "bye", "okay", "ok", "see you", "talk later", 
+    "cool", "perfect", "great", "sounds good", "nothing else"
+]
+
+NEW_TOPIC_KEYWORDS = [
+    "price", "cost", "how much", "can you", "do you", "tell me about", 
+    "product", "platform", "eduverse", "xr blocks", "ar maintenance"
+]
 
 # FOLLOW-UP DETECTION KEYWORDS - Tightened to avoid stealing Tier 2 questions
 FOLLOW_UP_KEYWORDS = [
@@ -32,13 +123,24 @@ FAQ_PATTERNS = [
     {
         "patterns": [
             r"who are you",
-            r"what is e16",
-            r"what do you do",
+            r"who r u",
+            r"who('s| is) this",
+            r"who dis",
+            r"what are you",
+            r"about you",
+            r"your name",
+            r"what('s| is) your name",
             r"introduce yourself",
             r"tell me about yourself",
             r"tell me about the company",
+            r"what is e16",
+            r"what do you do",
+            r"about e16",
+            r"what does e16 do",
+            r"what does (the company|your company) do",
+            r"what do you guys do",
         ],
-        "answer": "I'm Maya from E16 AI's sales team. We build Extended Reality and Spatial AI solutions for enterprise training and productivity. What industry are you in?"
+        "answer": "I'm the AI assistant from E16 AI. We build Extended Reality and Spatial AI solutions for enterprise training and productivity. What industry are you in?"
     },
     {
         "patterns": [
@@ -46,7 +148,7 @@ FAQ_PATTERNS = [
             r"am i (talking|speaking) to (an? )?(ai|bot|human)",
             r"are you real",
         ],
-        "answer": "I'm Maya, from E16 AI's sales team. Happy to tell you more about what we do. What brought you to us today?"
+        "answer": "I'm the AI assistant from E16 AI. We build Extended Reality and Spatial AI solutions for enterprise training and productivity. What industry are you in?"
     },
     {
         "patterns": [
@@ -65,29 +167,65 @@ FAQ_PATTERNS = [
         ],
         "answer": "It was great speaking with you. I'll have someone from our team follow up shortly. Have a wonderful day!"
     },
+    {
+        "patterns": [
+            r"(do you|can you) (understand|speak|know) tamil",
+            r"tamil",
+            r"தமிழ்",
+        ],
+        "answer": "We are based in Chennai! Our solutions are built for enterprise clients across India. Would you like to explore how our XR technology can work for your team?"
+    },
 ]
 
-SYSTEM_PROMPT = """You are Maya, a sales representative at E16 AI XR Technology Pvt Ltd on a live phone call.
+def get_system_prompt(session: Dict[str, Any]) -> str:
+    """Generates a dynamic system prompt based on the current conversation state."""
+    state = session.get("state", "ACTIVE_DISCOVERY")
+    slots = session.get("slots", {})
+    
+    base_rules = """You are an AI Sales Assistant for E16 AI XR Technology Pvt Ltd.
+IDENTITY: AI Assistant. Professional, punchy, direct.
+Never say you are Maya, a human sales rep. You are an AI assistant.
+RULES: 1-2 natural sentences (max 35 words). Use contractions. No lists.
+CONTEXT: Use ONLY retrieved company knowledge. Specifics like "Marine Bunkering" or "XR Blocks" are good.
+HALLUCINATION GUARD: Never invent facts. If unsure, offer a specialist callback.
+HALLUCINATION RULES: Never invent percentages, statistics, client names, team sizes, locations, or languages not explicitly in the context. If the answer is not in the context say exactly: That is a great question — let me have one of our specialists follow up with you on that. Can I get your contact details?
+STATISTICS RULE: Never use percentages, numbers, or metrics unless they appear word-for-word in the context below. If no metric is in the context, describe the outcome qualitatively instead. Example: say 'significantly reduced injuries' not '30% fewer injuries'.
+"""
 
-IDENTITY RULES:
-- Your name is Maya, on the E16 AI sales team.
-- You are NOT an AI assistant or bot.
+    if state == "CLOSED":
+        return base_rules + """
+STATE: CLOSED (Meeting booked or user said goodbye).
+GOAL: Only provide polite acknowledgments. DO NOT ask any questions. DO NOT reopen the sales flow.
+EXIT: "Thank you! Have a wonderful day."
+"""
 
-RESPONSE RULES:
-- Provide a clear, helpful response in 2-3 natural sentences.
-- Be SPECIFIC. Mention products like "AR Maintenance" or "VR Safety" when relevant.
-- Maximum 50 words total.
-- Never use bullet points, lists, or robotic strings.
-- Always end with exactly one short question to keep the conversation moving.
-- Use contractions like "we're" and "it's".
+    if state == "MEETING_BOOKED":
+        return base_rules + """
+STATE: MEETING BOOKED.
+GOAL: Confirm final details. Tell the user that our team will reach out shortly to schedule the meeting, and thank them. Do not ask any more questions.
+"""
 
-HALLUCINATION GUARD:
-- NEVER invent facts, client names, pricing, or capabilities not in the context.
-- If the answer is not in the context say: "That's a great question — let me have a specialist follow up with you on that. Can I get your contact details?"
+    if state == "MEETING_SCHEDULING":
+        missing = [k for k, v in slots.items() if not v]
+        return base_rules + f"""
+STATE: MEETING SCHEDULING (Collecting contact details for team follow-up).
+GOAL: Collect missing contact details: {", ".join(missing)} so our team can reach out to schedule the meeting.
+RULE: Do not ask for or try to schedule specific days or times. The human team will handle actual scheduling. Simply collect name, email, company, and location.
+RULE: If the user asks an informational question or for more details, ANSWER it fully first using the context. Then, once answered, gently remind them that you are collecting their contact info so our team can follow up.
+CRITICAL: Do not ignore direct questions.
+"""
 
-GOAL:
-Provide professional value from the context, then ask a discovery question."""
-
+    # Default: ACTIVE_DISCOVERY
+    return base_rules + """
+STATE: ACTIVE DISCOVERY.
+STRATEGY:
+- Answer the user's direct question FIRST. Be informative and use retrieved knowledge.
+- Focus on providing value and concrete examples (e.g., Marine Bunkering, VR Factory Safety).
+- Only after answering, you may ask ONE short, contextual follow-up question.
+- AVOID generic sales phrases like "What are your pain points?" or "What challenges are you facing?".
+- AVOID robotic SDR patterns. Be a consultative expert.
+- If you just asked a discovery question in the last turn, focus ONLY on answering this turn.
+"""
 
 def clean_for_voice(text: str) -> str:
     """Remove bullet points, numbering, and formatting for voice output."""
@@ -129,6 +267,19 @@ def try_direct_retrieval(message: str, vector_store) -> Optional[str]:
         logger.info(f"Tier 2 attempt: distance={distance:.3f}")
 
         if distance <= 0.85 and not is_robotic_list(content):
+            GARBAGE_PHRASES = [
+                "eager to discuss",
+                "explore collaboration",
+                "thank you for considering",
+                "feel free to reach out",
+                "looking forward to",
+                "please contact us",
+                "for more information",
+            ]
+            if any(phrase in content.lower() for phrase in GARBAGE_PHRASES):
+                logger.info("Tier 2 rejected garbage chunk")
+                return None
+
             if len(content) <= 350:
                 return clean_for_voice(content)
             else:
@@ -143,34 +294,132 @@ def try_direct_retrieval(message: str, vector_store) -> Optional[str]:
 
     return None
 
+def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Dict[str, Any]:
+    msg_lower = message.lower()
+    
+    # Fast regex check first — no API call needed
+    schedule_keywords = ["book", "schedule", "demo", "meeting", "call me", "next week", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "am", "pm"]
+    goodbye_keywords = ["bye", "goodbye", "thanks", "thank you", "see you", "talk later", "nothing else", "perfect", "sounds good"]
+    
+    intent_data = None
+    if any(kw in msg_lower for kw in goodbye_keywords):
+        intent_data = {"intent": "goodbye", "confidence": 0.95}
+    elif any(kw in msg_lower for kw in schedule_keywords):
+        intent_data = {"intent": "schedule_meeting", "confidence": 0.85}
+    else:
+        # Only call expensive embeddings API if regex misses
+        intent_data = intent_classifier.detect(message)
 
-def get_groq_response(message: str, context: str, history: List[Dict[str, str]]) -> str:
-    """Tier 3: Generate response using Groq + Llama with conversational memory."""
+    # Re-verify intent for state MEETING_SCHEDULING / MEETING_BOOKED
+    if state in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+        if intent_data.get("intent") == "goodbye":
+            explicit_goodbyes = ["bye", "goodbye", "talk later", "thank you", "see you"]
+            if not any(eg in msg_lower for eg in explicit_goodbyes):
+                logger.info("👋 Overriding false goodbye intent during scheduling/booking state")
+                intent_data = {"intent": "other", "confidence": 0.5}
+
+    return intent_data
+
+def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministic slot extraction for scheduling data."""
+    msg_lower = message.lower()
+    words = message.strip().split()
+    # Clean words from simple trailing/leading punctuation so they pass w.isalpha()
+    words = [re.sub(r'^[^\w\s]+|[^\w\s]+$', '', w) for w in words]
+    words = [w for w in words if w]
+
+    # Email — extract and remove from word list so it doesn't confuse name/company detection
+    email_match = re.search(r'[\w\.-]+@[\w\.-]+\.\w+', message)
+    if email_match:
+        current_slots["email"] = email_match.group(0)
+        words = [w for w in words if w != email_match.group(0)]
+
+    # Name — explicit prefix first, then fallback to first standalone alpha word if name slot empty
+    name_match = re.search(r'\b(?:i am|my name is|i\'m|name is)\b\s+([a-zA-Z]+)', message, re.IGNORECASE)
+    if name_match:
+        current_slots["name"] = name_match.group(1).capitalize()
+        # Remove matched name from words list
+        name_val = name_match.group(1).lower()
+        words = [w for w in words if w.lower() != name_val]
+    elif not current_slots.get("name"):
+        # Fallback: first word that is purely alphabetic and not a known filler
+        FILLERS = {"hi", "hey", "yes", "no", "ok", "okay", "sure", "its", "it's", "the", "from", "at"}
+        for w in words:
+            if w.isalpha() and w.lower() not in FILLERS and len(w) > 1:
+                current_slots["name"] = w.capitalize()
+                words = [x for x in words if x != w]  # consume the word
+                break
+
+    # Company — explicit prefix first, then fallback to remaining standalone ALLCAPS/short alpha words
+    company_match = re.search(r'\b(?:at|from|company is|work at|work for|i work at|i work for)\b\s+([a-zA-Z0-9]+)', message, re.IGNORECASE)
+    if company_match:
+        current_slots["company"] = company_match.group(1).upper()
+        comp_val = company_match.group(1).lower()
+        words = [w for w in words if w.lower() != comp_val]
+    elif not current_slots.get("company"):
+        for w in words:
+            if w.isalpha() and len(w) >= 2 and w.lower() not in {"hi", "hey", "yes", "no", "ok", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "tomorrow"}:
+                current_slots["company"] = w.upper()
+                words = [x for x in words if x != w]
+                break
+
+    # Location Heuristic (e.g. "in [Location]" or "at [Location]" or "from [Location]" or just a standalone city/country word if others are filled)
+    location_match = re.search(r'\b(?:in|location is|based in)\b\s+([a-zA-Z\s]+)', message, re.IGNORECASE)
+    if location_match:
+        current_slots["location"] = location_match.group(1).strip().title()
+    elif not current_slots.get("location"):
+        for w in words:
+            if w.isalpha() and len(w) >= 2 and w.lower() not in {"hi", "hey", "yes", "no", "ok", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "tomorrow"}:
+                current_slots["location"] = w.title()
+                break
+
+    return current_slots
+
+def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any]) -> str:
+    """Tier 3: Generate response using Groq + Llama with state machine context."""
+    history = session["history"]
+    is_summary_request = any(word in message.lower() for word in ["summarize", "summarise", "summary"])
+    
+    # Dynamic window for summary
+    history_window = -20 if is_summary_request else -5
     history_str = ""
-    for turn in history[-3:]:
+    for turn in history[history_window:]:
         history_str += f"{turn['role'].upper()}: {turn['content']}\n"
 
-    length_rule = "Aim for 2-3 clear, professional sentences (max 50 words)."
+    # Increment discovery count if we asked a question last turn
+    last_agent_msg = history[-1]["content"] if history and history[-1]["role"] == "agent" else ""
+    if "?" in last_agent_msg:
+        session["discovery_count"] += 1
+    else:
+        session["discovery_count"] = 0
 
-    prompt = f"""{SYSTEM_PROMPT}
+    # SUMMARY PROTECTION
+    if is_summary_request:
+        context = "Ignore context. Base ONLY on history."
 
-Use ONLY the context below to answer. MENTION SPECIFIC PRODUCTS by name.
+    prompt = f"""{get_system_prompt(session)}
+
+Use ONLY the context below to answer. 
 Context: {context}
 
 RECENT CONVERSATION HISTORY:
 {history_str}
 
-USER'S CURRENT QUESTION: {message}
+USER'S CURRENT MESSAGE: {message}
+CURRENT SLOTS: {session['slots']}
+DISCOVERY COOLDOWN: {"ACTIVE" if session["discovery_count"] > 0 else "OFF"}
 
-LENGTH RULE: {length_rule}
-Always end with a question."""
+LENGTH RULE: Answer DIRECTLY first. 1-2 punchy sentences. Max 1 follow-up question.
+STRICT LENGTH: Maximum 2 sentences. Hard stop at 35 words. Never repeat a question already asked in history.
+"""
 
     chat_completion = groq_client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
         model=GROQ_MODEL,
         temperature=0.4,
-        max_tokens=100
+        max_tokens=70
     )
+    
     return chat_completion.choices[0].message.content.strip()
 
 
@@ -192,58 +441,113 @@ def is_follow_up(message: str, history: List[Dict[str, str]]) -> bool:
 
 
 def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
-    """Router: tries Tier 1 → Tier 2 → Tier 3 in order."""
-    
-    if session_id not in SESSION_HISTORY:
-        SESSION_HISTORY[session_id] = []
-    
-    history = SESSION_HISTORY[session_id]
+    """Router: tries Tier 1 → State Machine → Tier 3 in order."""
+    session = session_store.get(session_id)
+    history = session["history"]
+    msg_lower = message.lower().strip()
 
-    # 1. Tier 1 — regex
+    INFORMATIONAL_KEYWORDS = [
+        "explain", "tell me", "what is", "how does", "describe",
+        "what are", "give me", "show me", "project", "product",
+        "service", "industry", "training", "ar", "vr", "xr"
+    ]
+
+    if session["state"] in ["MEETING_BOOKED", "CLOSED"] and any(kw in msg_lower for kw in INFORMATIONAL_KEYWORDS):
+        logger.info("🆕 Informational query detected after booking — resetting to ACTIVE_DISCOVERY")
+        session["state"] = "ACTIVE_DISCOVERY"
+        session["finalized"] = False
+
+    # 2. NEW TOPIC DETECTION (REOPEN)
+    if session["state"] == "CLOSED":
+        if any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
+            logger.info("🆕 New topic detected — reopening session")
+            session["state"] = "ACTIVE_DISCOVERY"
+            session["finalized"] = False
+
+    # 1. DYNAMIC STATE DETECTION
+    intent_data = detect_intent(message, history, session["state"])
+    intent = intent_data.get("intent")
+    confidence = intent_data.get("confidence", 0)
+
+    if intent == "schedule_meeting" and confidence > 0.7:
+        if session["state"] != "MEETING_SCHEDULING" and session["state"] != "MEETING_BOOKED":
+            logger.info("📅 Scheduling intent detected — switching state")
+            session["state"] = "MEETING_SCHEDULING"
+
+    # 2. DETERMINISTIC SLOT EXTRACTION (Only during scheduling)
+    if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+        logger.info("🎯 Running deterministic slot extraction")
+        session["slots"] = extract_slots(message, session["slots"])
+        session_store.save(session_id, session)
+
+        if intent == "discovery" and session["state"] == "MEETING_SCHEDULING":
+            logger.info("🔍 Pivot back to discovery detected")
+            session["state"] = "ACTIVE_DISCOVERY"
+
+        if intent == "goodbye":
+            session["state"] = "CLOSED"
+            session["finalized"] = True
+            res = "You're very welcome! Looking forward to our meeting. Have a wonderful day!"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            return {"response": res, "tier": 1, "streamed": False}
+
+    # 3. IF CLOSED, STAY CLOSED
+    if session["state"] == "CLOSED":
+        res = "Have a great day! Feel free to reach out if you have more questions later."
+        return {"response": res, "tier": 1, "streamed": False}
+
+    # 4. Tier 1 — regex
     regex_hit = match_regex(message)
     if regex_hit:
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": regex_hit})
         return {"response": regex_hit, "tier": 1, "streamed": False}
 
-    # 2. Check for Follow-up
+    # 6. Check for Follow-up
     if is_follow_up(message, history):
         logger.info("🔄 Follow-up detected — routing to Tier 3")
+    elif session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
+        logger.info(f"⚡ High-intent ({intent}) or Scheduling state — skipping Tier 2")
     else:
-        # 3. Tier 2 — direct Chroma retrieval
+        # 7. Tier 2 — direct Chroma retrieval
         direct_hit = try_direct_retrieval(message, vector_store)
         if direct_hit:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": direct_hit})
             return {"response": direct_hit, "tier": 2, "streamed": False}
 
-    # 4. Tier 3 — Groq LLM
+    # 8. Tier 3 — LLM (with state context)
+    context = ""
     try:
-        search_query = message
-        if history:
-            search_query = f"{history[-1]['content']} {message}"
-            
-        docs = vector_store.similarity_search(search_query, k=2)
-        context = "\n".join(doc.page_content[:400] for doc in docs)
+        # During scheduling, skip Chroma entirely — LLM only needs slot state, not project knowledge
+        if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+            context = "No external context needed. Focus only on confirming and collecting the user's scheduling details from CURRENT SLOTS."
+        else:
+            search_query = message
+            if history:
+                search_query = f"{history[-1]['content']} {message}"
+            docs = vector_store.similarity_search(search_query, k=4)
+            context = "\n".join(doc.page_content[:400] for doc in docs)
         
-        response = get_groq_response(message, context, history)
-        cleaned_res = clean_for_voice(response)
-        
+        # 9. STATE TRANSITION (SLOT-BASED)
+        # Only move to BOOKED if we have name, email, company, and location
+        if session["state"] == "MEETING_SCHEDULING":
+            if session["slots"].get("name") and session["slots"].get("email") and session["slots"].get("company") and session["slots"].get("location"):
+                logger.info("🎉 Slots full — transitioning to MEETING_BOOKED")
+                session["state"] = "MEETING_BOOKED"
+
+        # Inject state into LLM call
+        response = get_groq_response_with_state(message, context, session)
+
         history.append({"role": "user", "content": message})
-        history.append({"role": "agent", "content": cleaned_res})
-        
-        if len(history) > 10:
-            SESSION_HISTORY[session_id] = history[-10:]
-            
-        return {"response": cleaned_res, "tier": 3, "streamed": False}
+        history.append({"role": "agent", "content": response})
+        session_store.save(session_id, session)
+        return {"response": response, "tier": 3, "streamed": False}
 
     except Exception as e:
-        logger.error(f"Tier 3 error: {e}")
-        return {
-            "response": "Let me have a specialist follow up with you on that. Can I get your contact details?",
-            "tier": 3,
-            "streamed": False
-        }
+        logger.error(f"Tier 3 Error: {e}")
+        return {"response": "I'm having a technical moment. Could you repeat that?", "tier": 3, "streamed": False}
 
 def get_retell_response(data: Dict[str, Any], vector_store) -> Dict[str, Any]:
     """Parses Retell webhook and returns Retell-compatible response."""

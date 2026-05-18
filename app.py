@@ -22,7 +22,7 @@ else:
 
 # 3. LOCAL IMPORTS
 from src.embeddings import get_vector_store
-from src.response_router import get_response, SESSION_HISTORY # Imported SESSION_HISTORY
+from src.response_router import get_response, session_store
 
 # 4. FASTAPI SETUP
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -31,7 +31,7 @@ from pydantic import BaseModel
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("E16_API")
 
-app = FastAPI(title="E16 AI - Maya Voice Gateway")
+app = FastAPI(title="E16 AI - Assistant Voice Gateway")
 
 # Global Vector Store
 vector_store = get_vector_store()
@@ -110,7 +110,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
-                    "content": "Hello! This is Maya calling from E16 AI. Is this a good time to talk about how we help companies with immersive training solutions?",
+                    "content": "Hello! I am the AI assistant from E16 AI. Is this a good time to talk about our immersive training and STEM solutions?",
                     "content_complete": True,
                     "end_call": False
                 }
@@ -125,13 +125,14 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                     continue
                 
                 # SEED SESSION HISTORY FROM TRANSCRIPT
-                if call_id not in SESSION_HISTORY:
-                    SESSION_HISTORY[call_id] = [
+                session = session_store.get(call_id)
+                if not session["history"]:
+                    session["history"] = [
                         {"role": entry["role"], "content": entry["content"]}
                         for entry in transcript[:-1] # all but the last one (which we process below)
                         if entry.get("content")
                     ]
-                    logger.info(f"🧠 Seeded memory with {len(SESSION_HISTORY[call_id])} past exchanges")
+                    logger.info(f"🧠 Seeded memory with {len(session['history'])} past exchanges")
 
                 # Get current message
                 last_user_message = transcript[-1].get("content", "").strip()

@@ -1,19 +1,11 @@
 import os
 import shutil
-from langchain_community.document_loaders import TextLoader, PyPDFDirectoryLoader
+import time
+from langchain_community.document_loaders import TextLoader, PyPDFDirectoryLoader, Docx2txtLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from src.embeddings import get_embeddings
 from src.utils import get_project_root
-from langchain_community.vectorstores import Chroma
-
-KNOWLEDGE_FILES = [
-    "company_overview.txt",
-    "faq.txt",
-    "industries.txt",
-    "projects.txt",
-    "training.txt",
-    "services.txt"
-]
+from langchain_chroma import Chroma
 
 def ingest_documents():
     print("🚀 Starting Precise Retrieval Ingestion...")
@@ -31,17 +23,28 @@ def ingest_documents():
 
     # 3. Load Documents
     docs = []
-    for filename in KNOWLEDGE_FILES:
+    
+    # Auto-detect all files in KB
+    for filename in os.listdir(kb_path):
         filepath = os.path.join(kb_path, filename)
-        if os.path.exists(filepath):
+        if filename.endswith(".txt"):
             loader = TextLoader(filepath)
             docs.extend(loader.load())
-            print(f"  ✅ Loaded: {filename}")
+            print(f"  ✅ Loaded TXT: {filename}")
+        elif filename.endswith(".docx"):
+            loader = Docx2txtLoader(filepath)
+            docs.extend(loader.load())
+            print(f"  ✅ Loaded DOCX: {filename}")
+        elif filename.endswith(".pdf"):
+            # PDFDirectoryLoader will handle these separately or we can do one by one
+            pass
     
     # Load PDFs
     pdf_loader = PyPDFDirectoryLoader(kb_path)
     pdf_docs = pdf_loader.load()
-    docs.extend(pdf_docs)
+    if pdf_docs:
+        docs.extend(pdf_docs)
+        print(f"  ✅ Loaded {len(pdf_docs)} PDF pages")
 
     # 4. PRECISE SPLITTING
     text_splitter = RecursiveCharacterTextSplitter(
@@ -52,13 +55,27 @@ def ingest_documents():
     all_splits = text_splitter.split_documents(docs)
     print(f"  ✂️  Split into {len(all_splits)} precision chunks")
 
-    # 5. Build ChromaDB
-    print("  📦 Building High-Precision Vector Store...")
-    Chroma.from_documents(
-        documents=all_splits,
-        embedding=get_embeddings(),
+    # 5. Build ChromaDB with Rate-Limit Batching
+    print("  📦 Building High-Precision Vector Store (Batching for Rate Limits)...")
+    embeddings = get_embeddings()
+    
+    # Create the vector store with the first batch
+    batch_size = 20
+    first_batch = all_splits[:batch_size]
+    
+    vector_store = Chroma.from_documents(
+        documents=first_batch,
+        embedding=embeddings,
         persist_directory=db_path
     )
+    
+    # Add subsequent batches with a delay
+    for i in range(batch_size, len(all_splits), batch_size):
+        batch = all_splits[i : i + batch_size]
+        print(f"    ⏳ Processing batch {i//batch_size + 1}... ({i}/{len(all_splits)})")
+        vector_store.add_documents(batch)
+        time.sleep(15)  # 15 second delay between batches (Safe 80 RPM limit)
+
     print("✅ Ingestion Complete! Your retrieval is now much more focused.")
 
 if __name__ == "__main__":
