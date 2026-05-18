@@ -27,7 +27,8 @@ def ingest_documents():
     # Auto-detect all files in KB
     for filename in os.listdir(kb_path):
         filepath = os.path.join(kb_path, filename)
-        if filename.endswith(".txt") and filename != "prompts.txt":
+        EXCLUDED_FILES = {"prompts.txt", "lead_qualification_rules.txt", "sales_script.txt"}
+        if filename.endswith(".txt") and filename not in EXCLUDED_FILES:
             loader = TextLoader(filepath)
             docs.extend(loader.load())
             print(f"  ✅ Loaded TXT: {filename}")
