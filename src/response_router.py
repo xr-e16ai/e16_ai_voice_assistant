@@ -341,11 +341,26 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
     words = [re.sub(r'^[^\w\s]+|[^\w\s]+$', '', w) for w in words]
     words = [w for w in words if w]
 
-    # Email — extract and remove from word list so it doesn't confuse name/company detection
+    # Spoken email normalization
+    normalized_for_email = message.lower().strip()
+    normalized_for_email = re.sub(r'\s+at\s+|\s+\[at\]\s+|\s+@\s+', '@', normalized_for_email)
+    normalized_for_email = re.sub(r'\s+dot\s+|\s+\[dot\]\s+|\s+\.\s+', '.', normalized_for_email)
+    normalized_for_email = normalized_for_email.replace("g mail", "gmail").replace("hot mail", "hotmail").replace("ya hoo", "yahoo")
+    
+    # Remove spaces inside email if any (e.g. "ruhan @ gmail . com" -> "ruhan@gmail.com")
+    email_like = re.search(r'[\w\.-]+\s*@\s*[\w\.-]+\s*\.\s*\w+', normalized_for_email)
+    
+    # Normal regex search on original message
     email_match = re.search(r'[\w\.-]+@[\w\.-]+\.\w+', message)
+    
     if email_match:
         current_slots["email"] = email_match.group(0)
         words = [w for w in words if w != email_match.group(0)]
+    elif email_like:
+        clean_email = email_like.group(0).replace(" ", "")
+        current_slots["email"] = clean_email
+        EMAIL_SERVICE_WORDS = {"at", "dot", "gmail", "hotmail", "yahoo", "outlook", "live", "com", "co", "in", "org", "net", "edu", "mail", "email"}
+        words = [w for w in words if w.lower() not in EMAIL_SERVICE_WORDS]
 
     # Name — explicit prefix first, then fallback to first standalone alpha word if name slot empty
     name_match = re.search(r'\b(?:i am|my name is|i\'m|name is)\b\s+([a-zA-Z]+)', message, re.IGNORECASE)
