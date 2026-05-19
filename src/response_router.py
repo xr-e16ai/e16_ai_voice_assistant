@@ -130,7 +130,7 @@ FAQ_PATTERNS = [
             r"\bhello\b",
             r"\bhey\b",
         ],
-        "answer": "Hello! I'm the AI assistant from E16 AI. We build Extended Reality (XR), AI, and Spatial AI solutions for education and enterprise organizations. Can you tell me a little about your organization?"
+        "answer": "Hello! I'm the AI assistant from E16 AI. We build Extended Reality (XR), Artificial Intelligence AI, and Machine Learning ML solutions for industries.  I would like to share more details about AI ML projects and would like to hear from you any requirements from your company?"
     },
     {
         "patterns": [
