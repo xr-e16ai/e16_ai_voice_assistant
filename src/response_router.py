@@ -322,15 +322,22 @@ def try_direct_retrieval(message: str, vector_store) -> Optional[str]:
 def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Dict[str, Any]:
     msg_lower = message.lower()
     
-    # Fast regex check first — no API call needed
-    schedule_keywords = ["book", "schedule", "demo", "meeting", "call me", "next week", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "am", "pm"]
-    goodbye_keywords = ["bye", "goodbye", "thanks", "thank you", "see you", "talk later", "nothing else", "perfect", "sounds good"]
+    # Tokenize message to avoid false matches on substrings (e.g. 'am' inside 'anomaly')
+    msg_words = set(msg_lower.split())
+    msg_words = {re.sub(r'^[^\w]+|[^\w]+$', '', w) for w in msg_words}
+    msg_words = {w for w in msg_words if w}
+
+    schedule_words = {"book", "schedule", "demo", "meeting", "call", "next", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "am", "pm"}
+    goodbye_words = {"bye", "goodbye", "thanks", "thank", "see", "nothing", "perfect", "sounds"}
+    discovery_words = {"explain", "tell", "what", "how", "describe", "give", "show", "project", "product", "service", "training", "ar", "vr", "xr", "anomaly", "safety", "bunkering", "specialization", "solution"}
     
     intent_data = None
-    if any(kw in msg_lower for kw in goodbye_keywords):
+    if msg_words.intersection(goodbye_words) or any(phrase in msg_lower for phrase in ["thank you", "see you", "talk later", "nothing else", "sounds good"]):
         intent_data = {"intent": "goodbye", "confidence": 0.95}
-    elif any(kw in msg_lower for kw in schedule_keywords):
+    elif msg_words.intersection(schedule_words) or any(phrase in msg_lower for phrase in ["call me", "next week"]):
         intent_data = {"intent": "schedule_meeting", "confidence": 0.85}
+    elif msg_words.intersection(discovery_words) or any(phrase in msg_lower for phrase in ["tell me", "what is", "how does", "what are", "give me", "show me"]):
+        intent_data = {"intent": "discovery", "confidence": 0.90}
     else:
         # Only call expensive embeddings API if regex misses
         intent_data = intent_classifier.detect(message)
@@ -353,6 +360,20 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
     words = [re.sub(r'^[^\w\s]+|[^\w\s]+$', '', w) for w in words]
     words = [w for w in words if w]
 
+    # Global set of fillers to ignore during fallbacks
+    FILLERS = {
+        "hi", "hey", "yes", "no", "ok", "okay", "sure", "its", "it's", "the", "from", "at",
+        "when", "can", "i", "setup", "meeting", "we", "you", "he", "she", "they", "our", "us",
+        "your", "my", "me", "what", "how", "who", "why", "where", "which", "want", "would",
+        "like", "to", "do", "does", "did", "is", "are", "am", "was", "were", "be", "been",
+        "have", "has", "had", "go", "get", "make", "take", "say", "tell", "explain", "about",
+        "project", "safety", "compliance", "anomaly", "detection", "training", "vr", "ar", "mr",
+        "xr", "immersive", "solutions", "for", "in", "on", "with", "an", "a", "this", "that", "these",
+        "those", "please", "just", "so", "then", "well", "now", "here", "there", "some", "any", "all",
+        "both", "each", "every", "other", "another", "more", "most", "some", "few", "many", "much",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "tomorrow"
+    }
+
     # Spoken email normalization
     normalized_for_email = message.lower().strip()
     normalized_for_email = re.sub(r'\s+at\s+|\s+\[at\]\s+|\s+@\s+', '@', normalized_for_email)
@@ -374,6 +395,11 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
         EMAIL_SERVICE_WORDS = {"at", "dot", "gmail", "hotmail", "yahoo", "outlook", "live", "com", "co", "in", "org", "net", "edu", "mail", "email"}
         words = [w for w in words if w.lower() not in EMAIL_SERVICE_WORDS]
 
+    # Determine if we should allow blind fallbacks (only for direct slot responses)
+    has_info_keyword = any(kw in msg_lower for kw in ["explain", "project", "product", "service", "what is", "tell me", "anomaly", "safety", "compliance", "training", "bunkering", "specializ", "solution"])
+    is_long_conversational = len(words) > 5 and not (email_match or email_like)
+    allow_fallbacks = not (has_info_keyword or is_long_conversational)
+
     # Name — explicit prefix first, then fallback to first standalone alpha word if name slot empty
     name_match = re.search(r'\b(?:i am|my name is|i\'m|name is)\b\s+([a-zA-Z]+)', message, re.IGNORECASE)
     if name_match:
@@ -381,9 +407,8 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
         # Remove matched name from words list
         name_val = name_match.group(1).lower()
         words = [w for w in words if w.lower() != name_val]
-    elif not current_slots.get("name"):
+    elif allow_fallbacks and not current_slots.get("name"):
         # Fallback: first word that is purely alphabetic and not a known filler
-        FILLERS = {"hi", "hey", "yes", "no", "ok", "okay", "sure", "its", "it's", "the", "from", "at"}
         for w in words:
             if w.isalpha() and w.lower() not in FILLERS and len(w) > 1:
                 current_slots["name"] = w.capitalize()
@@ -396,9 +421,9 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
         current_slots["company"] = company_match.group(1).upper()
         comp_val = company_match.group(1).lower()
         words = [w for w in words if w.lower() != comp_val]
-    elif not current_slots.get("company"):
+    elif allow_fallbacks and not current_slots.get("company"):
         for w in words:
-            if w.isalpha() and len(w) >= 2 and w.lower() not in {"hi", "hey", "yes", "no", "ok", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "tomorrow"}:
+            if w.isalpha() and len(w) >= 2 and w.lower() not in FILLERS:
                 current_slots["company"] = w.upper()
                 words = [x for x in words if x != w]
                 break
@@ -407,9 +432,9 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
     location_match = re.search(r'\b(?:in|location is|based in)\b\s+([a-zA-Z\s]+)', message, re.IGNORECASE)
     if location_match:
         current_slots["location"] = location_match.group(1).strip().title()
-    elif not current_slots.get("location"):
+    elif allow_fallbacks and not current_slots.get("location"):
         for w in words:
-            if w.isalpha() and len(w) >= 2 and w.lower() not in {"hi", "hey", "yes", "no", "ok", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "tomorrow"}:
+            if w.isalpha() and len(w) >= 2 and w.lower() not in FILLERS:
                 current_slots["location"] = w.title()
                 break
 
