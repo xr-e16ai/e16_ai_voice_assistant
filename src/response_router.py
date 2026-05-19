@@ -415,6 +415,15 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
                 words = [x for x in words if x != w]  # consume the word
                 break
 
+    # Catch short single-word company names like "TCS", "IBM", "HP"
+    words_orig = message.strip().split()
+    if len(words_orig) == 1 and message.strip().isupper():
+        current_slots["company"] = message.strip()
+    elif len(words_orig) <= 3 and not any(c in message for c in ['@', '.com']):
+        # Short message during scheduling = likely company name
+        if not current_slots.get("company"):
+            current_slots["company"] = message.strip().title()
+
     # Company — explicit prefix first, then fallback to remaining standalone ALLCAPS/short alpha words
     company_match = re.search(r'\b(?:at|from|company is|work at|work for|i work at|i work for)\b\s+([a-zA-Z0-9]+)', message, re.IGNORECASE)
     if company_match:
