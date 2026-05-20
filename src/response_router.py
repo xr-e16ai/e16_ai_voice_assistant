@@ -352,7 +352,7 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
 
     return intent_data
 
-def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]:
+def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fallbacks: bool = False) -> Dict[str, Any]:
     """Deterministic slot extraction for scheduling data."""
     msg_lower = message.lower()
     words = message.strip().split()
@@ -398,7 +398,7 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
     # Determine if we should allow blind fallbacks (only for direct slot responses)
     has_info_keyword = any(kw in msg_lower for kw in ["explain", "project", "product", "service", "what is", "tell me", "anomaly", "safety", "compliance", "training", "bunkering", "specializ", "solution"])
     is_long_conversational = len(words) > 5 and not (email_match or email_like)
-    allow_fallbacks = not (has_info_keyword or is_long_conversational)
+    allow_fallbacks = not (has_info_keyword or is_long_conversational or force_disable_fallbacks)
 
     # Name — explicit prefix first, then fallback to first standalone alpha word if name slot empty
     name_match = re.search(r'\b(?:i am|my name is|i\'m|name is)\b\s+([a-zA-Z]+)', message, re.IGNORECASE)
@@ -436,6 +436,14 @@ def extract_slots(message: str, current_slots: Dict[str, Any]) -> Dict[str, Any]
                 current_slots["company"] = w.upper()
                 words = [x for x in words if x != w]
                 break
+
+    # Virtual / Online meeting location detection
+    virtual_match = re.search(r'\b(?:online|remote|zoom|teams|google meet|meet|onlie|virtual|video call)\b', message, re.IGNORECASE)
+    if virtual_match and not current_slots.get("location"):
+        val = virtual_match.group(0).strip().title()
+        if val.lower() == "onlie":
+            val = "Online"
+        current_slots["location"] = val
 
     # Location Heuristic (e.g. "in [Location]" or "at [Location]" or "from [Location]" or just a standalone city/country word if others are filled)
     location_match = re.search(r'\b(?:in|location is|based in)\b\s+([a-zA-Z\s]+)', message, re.IGNORECASE)
@@ -538,6 +546,8 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             session["state"] = "ACTIVE_DISCOVERY"
             session["finalized"] = False
 
+    initial_state = session["state"]
+
     # 1. DYNAMIC STATE DETECTION
     intent_data = detect_intent(message, history, session["state"])
     intent = intent_data.get("intent")
@@ -551,10 +561,11 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     # 2. DETERMINISTIC SLOT EXTRACTION (Only during scheduling)
     if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
         logger.info("🎯 Running deterministic slot extraction")
-        session["slots"] = extract_slots(message, session["slots"])
+        just_transitioned = (initial_state not in ["MEETING_SCHEDULING", "MEETING_BOOKED"])
+        session["slots"] = extract_slots(message, session["slots"], force_disable_fallbacks=just_transitioned)
         session_store.save(session_id, session)
 
-        if intent == "discovery" and session["state"] == "MEETING_SCHEDULING":
+        if intent == "discovery" and confidence > 0.6 and session["state"] == "MEETING_SCHEDULING":
             logger.info("🔍 Pivot back to discovery detected")
             session["state"] = "ACTIVE_DISCOVERY"
 
