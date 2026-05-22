@@ -328,7 +328,7 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
     msg_words = {w for w in msg_words if w}
 
     schedule_words = {"book", "schedule", "demo", "meeting", "call", "next", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "am", "pm"}
-    goodbye_words = {"bye", "goodbye", "thanks", "thank", "see", "nothing", "perfect", "sounds"}
+    goodbye_words = {"bye", "goodbye", "thanks", "thank", "see", "nothing"}
     discovery_words = {"explain", "tell", "what", "how", "describe", "give", "show", "project", "product", "service", "training", "ar", "vr", "xr", "anomaly", "safety", "bunkering", "specialization", "solution"}
     
     intent_data = None
