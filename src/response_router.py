@@ -234,6 +234,7 @@ STILL NEEDED:
 RULES:
 - NEVER ask for information already in ALREADY COLLECTED above
 - Only ask for ONE missing item at a time
+- If the missing item is 'location', explicitly ask if an online/virtual meeting is convenient, as most prefer online.
 - If all slots are filled, confirm everything and say the team will follow up
 - Confirmation format: "Perfect! I have your name as [name], email as [email], 
   company as [company] in [location]. Our team will reach out within 24 hours!"
