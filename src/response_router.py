@@ -1,7 +1,7 @@
 import re
 import os
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Union
 from dotenv import load_dotenv
 from groq import Groq
 from src.embeddings import get_vector_store
@@ -31,7 +31,8 @@ class SessionStore:
                 "state": "ACTIVE_DISCOVERY",
                 "slots": {"name": None, "email": None, "company": None, "location": None},
                 "finalized": False,
-                "discovery_count": 0
+                "discovery_count": 0,
+                "detail_depth": 0
             }
         return self.data[session_id]
 
@@ -234,7 +235,7 @@ STILL NEEDED:
 RULES:
 - NEVER ask for information already in ALREADY COLLECTED above
 - Only ask for ONE missing item at a time
-- If the missing item is 'location', explicitly ask if an online/virtual meeting is convenient, as most prefer online.
+- CRITICAL: If the missing item is 'location', your EXACT response MUST be: "Would an online meeting work for you, or do you have a preferred city/location?"
 - If all slots are filled, confirm everything and say the team will follow up
 - Confirmation format: "Perfect! I have your name as [name], email as [email], 
   company as [company] in [location]. Our team will reach out within 24 hours!"
@@ -333,7 +334,7 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
     discovery_words = {"explain", "tell", "what", "how", "describe", "give", "show", "project", "product", "service", "training", "ar", "vr", "xr", "anomaly", "safety", "bunkering", "specialization", "solution"}
     
     intent_data = None
-    if msg_words.intersection(goodbye_words) or any(phrase in msg_lower for phrase in ["thank you", "see you", "talk later", "nothing else", "sounds good"]):
+    if msg_words.intersection(goodbye_words) or any(phrase in msg_lower for phrase in ["thank you", "see you", "talk later", "nothing else"]):
         intent_data = {"intent": "goodbye", "confidence": 0.95}
     elif msg_words.intersection(schedule_words) or any(phrase in msg_lower for phrase in ["call me", "next week"]):
         intent_data = {"intent": "schedule_meeting", "confidence": 0.85}
@@ -451,8 +452,10 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
     if location_match:
         current_slots["location"] = location_match.group(1).strip().title()
     elif allow_fallbacks and not current_slots.get("location"):
+        # Exclude words already captured as name or company to avoid slot stealing
+        protected_values = {v.lower() for v in [current_slots.get("name", ""), current_slots.get("company", "")] if v}
         for w in words:
-            if w.isalpha() and len(w) >= 2 and w.lower() not in FILLERS:
+            if w.isalpha() and len(w) >= 2 and w.lower() not in FILLERS and w.lower() not in protected_values:
                 current_slots["location"] = w.title()
                 break
 
@@ -476,11 +479,24 @@ def get_groq_response_with_state(message: str, context: str, session: Dict[str, 
     else:
         session["discovery_count"] = 0
 
-    # SUMMARY PROTECTION
-    if is_summary_request:
-        context = "Ignore context. Base ONLY on history."
+    # DETAIL MODE: expand on last answer without fetching new facts
+    detail_instruction = ""
+    is_detail = session.get("detail_mode")
+    if is_detail:
+        detail_instruction = "\nDETAIL MODE: The user explicitly asked for a DETAILED explanation. You MUST provide a longer, 3-4 sentence paragraph that breaks down your previous point step-by-step. Use analogies or specific examples. DO NOT ask any follow-up questions. DO NOT repeat your previous answer word-for-word."
+        session["detail_mode"] = False  # consume the flag
 
-    prompt = f"""{get_system_prompt(session)}
+    # Relax length rules for detail mode
+    length_rule = "LENGTH RULE: Answer DIRECTLY first. 1-2 punchy sentences. Max 1 follow-up question."
+    strict_length = "STRICT LENGTH: Maximum 2 sentences. Hard stop at 35 words. Never repeat a question already asked in history."
+    max_t = 70
+
+    if is_detail:
+        length_rule = "LENGTH RULE: Provide a detailed, in-depth explanation (3-4 sentences). Do NOT ask any questions."
+        strict_length = "STRICT LENGTH: Must be at least 3 sentences. Hard stop at 120 words."
+        max_t = 200
+
+    prompt = f"""{get_system_prompt(session)}{detail_instruction}
 
 Use ONLY the context below to answer. 
 Context: {context}
@@ -492,26 +508,41 @@ USER'S CURRENT MESSAGE: {message}
 CURRENT SLOTS: {session['slots']}
 DISCOVERY COOLDOWN: {"ACTIVE" if session["discovery_count"] > 0 else "OFF"}
 
-LENGTH RULE: Answer DIRECTLY first. 1-2 punchy sentences. Max 1 follow-up question.
-STRICT LENGTH: Maximum 2 sentences. Hard stop at 35 words. Never repeat a question already asked in history.
+{length_rule}
+{strict_length}
 """
 
     chat_completion = groq_client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
         model=GROQ_MODEL,
         temperature=0.4,
-        max_tokens=70
+        max_tokens=max_t
     )
     
     return chat_completion.choices[0].message.content.strip()
 
 
-def is_follow_up(message: str, history: List[Dict[str, str]]) -> bool:
-    """Detects if a question is likely a follow-up needing context."""
+def is_follow_up(message: str, history: List[Dict[str, str]]) -> Union[bool, str]:
+    """Detects if a question is likely a follow-up needing context.
+    Returns 'detail_request' if the user wants more depth on the last answer,
+    True for general follow-ups, or False otherwise.
+    """
     if not history:
         return False
         
     msg_lower = message.lower()
+
+    # Check for detail-request patterns first (most specific)
+    DETAIL_PATTERNS = [
+        r"\bmore detail\b", r"\bexplain further\b", r"\belaborate\b",
+        r"\bgive more\b", r"\bmore (info|information)\b",
+        r"\bi want a detailed explanation\b", r"\btell me more about that\b",
+        r"\bexpand on\b", r"\bgo deeper\b", r"\bcan you elaborate\b"
+    ]
+    for pattern in DETAIL_PATTERNS:
+        if re.search(pattern, msg_lower):
+            return "detail_request"
+
     for pattern in FOLLOW_UP_KEYWORDS:
         if re.search(pattern, msg_lower):
             return True
@@ -540,12 +571,16 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         session["state"] = "ACTIVE_DISCOVERY"
         session["finalized"] = False
 
-    # 2. NEW TOPIC DETECTION (REOPEN)
+    # 2. NEW TOPIC DETECTION (REOPEN) + detail_depth reset
     if session["state"] == "CLOSED":
         if any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
             logger.info("🆕 New topic detected — reopening session")
             session["state"] = "ACTIVE_DISCOVERY"
             session["finalized"] = False
+            session["detail_depth"] = 0
+    elif any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
+        # Reset depth on topic switch even mid-conversation
+        session["detail_depth"] = 0
 
     initial_state = session["state"]
 
@@ -590,10 +625,31 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         history.append({"role": "agent", "content": regex_hit})
         return {"response": regex_hit, "tier": 1, "streamed": False}
 
-    # 6. Check for Follow-up
-    if is_follow_up(message, history):
+    # 6. Check for Follow-up / Detail Request
+    follow_up_result = is_follow_up(message, history)
+    if follow_up_result == "detail_request":
+        logger.info("🔬 Detail request detected")
+        session["detail_depth"] = session.get("detail_depth", 0) + 1
+        session_store.save(session_id, session)
+        if session["detail_depth"] >= 2:
+            res = "For a full walkthrough of what we've done, a quick demo would be the best way — want me to set one up?"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session["state"] = "MEETING_SCHEDULING"
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
+        # Otherwise fall through to Tier 3 with enriched system prompt (handled in get_groq_response_with_state)
+        session["detail_mode"] = True
+        session_store.save(session_id, session)
+        logger.info("🔄 Detail request — routing to Tier 3 with expanded context")
+    elif follow_up_result:
         logger.info("🔄 Follow-up detected — routing to Tier 3")
-    elif session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
+    else:
+        # If it's a completely new question (not a follow-up and not a detail request), reset detail_depth
+        session["detail_depth"] = 0
+        session_store.save(session_id, session)
+
+    if session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
         logger.info(f"⚡ High-intent ({intent}) or Scheduling state — skipping Tier 2")
     else:
         # 7. Tier 2 — direct Chroma retrieval
@@ -626,6 +682,26 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             if session["slots"].get("name") and session["slots"].get("email") and session["slots"].get("company") and session["slots"].get("location"):
                 logger.info("🎉 Slots full — transitioning to MEETING_BOOKED")
                 session["state"] = "MEETING_BOOKED"
+
+        # 9a. DETERMINISTIC SLOT QUESTIONS (Do not call Groq for these — LLMs are unreliable for strict slot prompting)
+        if session["state"] == "MEETING_SCHEDULING":
+            slots = session["slots"]
+            if not slots.get("name"):
+                res = "What's your name?"
+            elif not slots.get("email"):
+                res = "Got it! What's your email address?"
+            elif not slots.get("company"):
+                res = f"Thanks {slots['name']}! What company are you from?"
+            elif not slots.get("location"):
+                res = "Would an online meeting work for you, or do you have a preferred city or location?"
+            else:
+                res = None  # All slots filled, fall through to Groq for confirmation
+
+            if res:
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": res})
+                session_store.save(session_id, session)
+                return {"response": res, "tier": 3, "streamed": False}
 
         # Inject state into LLM call
         response = get_groq_response_with_state(message, context, session)
