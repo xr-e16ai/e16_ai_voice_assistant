@@ -2,7 +2,11 @@ import os
 import logging
 import time
 import json
+import datetime
 from dotenv import load_dotenv
+
+from google.oauth2 import service_account
+from googleapiclient.discovery import build
 
 # 1. LOAD DOTENV FIRST
 load_dotenv()
@@ -41,6 +45,73 @@ print("✅ Ready.")
 class ChatRequest(BaseModel):
     message: str
     session_id: str = "default_session"
+
+# Retell Webhook Endpoint for Google Sheets
+@app.post("/call-complete")
+async def call_complete(payload: dict):
+    logger.info("Received post-call webhook from Retell")
+    
+    # 1. Verify event type
+    event = payload.get("event")
+    if event != "call_analyzed":
+        return {"status": "ignored", "reason": "Not a call_analyzed event"}
+        
+    call_data = payload.get("call", {})
+    
+    # 2. Extract Fields
+    call_id = call_data.get("call_id", "Unknown")
+    phone_number = call_data.get("from_number") or call_data.get("to_number", "Unknown")
+    
+    analysis = call_data.get("call_analysis", {})
+    sentiment = analysis.get("user_sentiment", "Neutral")
+    summary = analysis.get("call_summary", "")
+    
+    # 3. Status Logic
+    status = "Interested - Follow Up" if sentiment.lower() == "positive" else "Not Interested"
+    
+    # 4. Date & Time
+    timestamp_ms = call_data.get("start_timestamp")
+    if timestamp_ms:
+        dt = datetime.datetime.fromtimestamp(timestamp_ms / 1000.0)
+    else:
+        dt = datetime.datetime.now()
+        
+    date_str = dt.strftime("%Y-%m-%d")
+    time_str = dt.strftime("%H:%M:%S")
+    
+    # 5. Write to Google Sheets
+    try:
+        credentials_json = os.environ.get("GOOGLE_CREDENTIALS_JSON")
+        sheet_id = os.environ.get("GOOGLE_SHEET_ID")
+        
+        if not credentials_json or not sheet_id:
+            logger.error("Missing Google Sheets credentials or Sheet ID in environment")
+            return {"status": "error", "message": "Missing credentials configuration"}
+            
+        creds_dict = json.loads(credentials_json)
+        creds = service_account.Credentials.from_service_account_info(
+            creds_dict, scopes=["https://www.googleapis.com/auth/spreadsheets"]
+        )
+        
+        service = build("sheets", "v4", credentials=creds)
+        
+        row_data = [[date_str, time_str, phone_number, summary, sentiment, status, call_id]]
+        
+        body = {"values": row_data}
+        result = service.spreadsheets().values().append(
+            spreadsheetId=sheet_id,
+            range="Sheet1!A:G", # Adjust if your sheet name is different
+            valueInputOption="USER_ENTERED",
+            insertDataOption="INSERT_ROWS",
+            body=body
+        ).execute()
+        
+        logger.info(f"Successfully appended row to Google Sheet. Updates: {result.get('updates')}")
+        return {"status": "ok"}
+        
+    except Exception as e:
+        logger.error(f"Failed to write to Google Sheets: {e}")
+        return {"status": "error", "message": str(e)}
 
 @app.get("/health")
 async def health():
