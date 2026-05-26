@@ -85,8 +85,11 @@ async def call_complete(payload: dict):
         sheet_id = os.environ.get("GOOGLE_SHEET_ID")
         
         if not credentials_json or not sheet_id:
-            logger.error("Missing Google Sheets credentials or Sheet ID in environment")
-            return {"status": "error", "message": "Missing credentials configuration"}
+            missing = []
+            if not credentials_json: missing.append("GOOGLE_CREDENTIALS_JSON")
+            if not sheet_id: missing.append("GOOGLE_SHEET_ID")
+            logger.error(f"Missing environment variables: {', '.join(missing)}")
+            return {"status": "error", "message": f"Missing credentials configuration: {', '.join(missing)}"}
             
         creds_dict = json.loads(credentials_json)
         creds = service_account.Credentials.from_service_account_info(
