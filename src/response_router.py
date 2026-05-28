@@ -534,10 +534,25 @@ def is_follow_up(message: str, history: List[Dict[str, str]]) -> Union[bool, str
 
     # Check for detail-request patterns first (most specific)
     DETAIL_PATTERNS = [
-        r"\bmore detail\b", r"\bexplain further\b", r"\belaborate\b",
-        r"\bgive more\b", r"\bmore (info|information)\b",
-        r"\bi want a detailed explanation\b", r"\btell me more about that\b",
-        r"\bexpand on\b", r"\bgo deeper\b", r"\bcan you elaborate\b"
+        # 1. More + [details, depth, info, breakdown, explanation]
+        r"\bmore\s+(detail|detaik|detil|detais|depth|info|information|explanation|breakdown)s?\b",
+        
+        # 2. Detailed + [explanation, breakdown, info, details]
+        r"\b(detailed|detaiked)\s+(explanation|breakdown|info|information|detail|detaik)s?\b",
+        
+        # 3. Explain + [detail, depth, further, more] (allowing words in between)
+        r"\bexplain\b.*\b(detail|detaik|detil|detais|depth|further|more)s?\b",
+        
+        # 4. Elaborate / Expand variations
+        r"\b(elaborate|expand)\b",
+        
+        # 5. Deep dive / Go deeper variations
+        r"\bdeep(er)?\s*(dive|look|go|explanation)\b",
+        r"\bgo deeper\b",
+        
+        # 6. Standalone or "in detail"
+        r"\bin\s+(detail|detaik|detil|detais|depth)s?\b",
+        r"\b(tell me more about that|tell me more)\b"
     ]
     for pattern in DETAIL_PATTERNS:
         if re.search(pattern, msg_lower):
