@@ -81,6 +81,7 @@ async def call_complete(payload: dict):
     
     # 5. Write to Google Sheets
     try:
+        logger.info(f"Available env vars on Railway: {list(os.environ.keys())}")
         credentials_json = os.environ.get("GOOGLE_CREDENTIALS_JSON")
         sheet_id = os.environ.get("GOOGLE_SHEET_ID")
         

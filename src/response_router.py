@@ -127,6 +127,29 @@ FOLLOW_UP_KEYWORDS = [
 FAQ_PATTERNS = [
     {
         "patterns": [
+            r"\bwrong number\b",
+            r"\bwrong person\b",
+            r"\bnot me\b",
+            r"\byou have the wrong number\b",
+            r"\bplease hang up\b",
+            r"\bplease end call\b"
+
+        ],
+        "answer": "WRONG_NUMBER_END"
+    },
+    {
+        "patterns": [
+            r"\bnot interested\b",
+            r"\bdon't call me\b",
+            r"\bremove me\b",
+            r"\bstop calling\b",
+            r"\bstop contacting\b"
+
+        ],
+        "answer": "NOT_INTERESTED_END"
+    },
+    {
+        "patterns": [
             r"\bhi\b",
             r"\bhello\b",
             r"\bhey\b",
@@ -636,9 +659,20 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     # 4. Tier 1 — regex
     regex_hit = match_regex(message)
     if regex_hit:
+        # Handle rejection sentinel answers
+        if regex_hit == "WRONG_NUMBER_END" or regex_hit == "NOT_INTERESTED_END":
+            # End the call politely
+            response_text = "I’m sorry for the inconvenience. I will end the call now. Have a great day."
+            session["state"] = "CLOSED"
+            session["finalized"] = True
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": response_text})
+            return {"response": response_text, "tier": 1, "streamed": False}
+        # Normal FAQ response
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": regex_hit})
         return {"response": regex_hit, "tier": 1, "streamed": False}
+
 
     # 6. Check for Follow-up / Detail Request
     follow_up_result = is_follow_up(message, history)
