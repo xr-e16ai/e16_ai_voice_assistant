@@ -29,7 +29,8 @@ from src.embeddings import get_vector_store
 from src.response_router import get_response, session_store
 
 # 4. FASTAPI SETUP
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 logging.basicConfig(level=logging.INFO)
@@ -161,6 +162,52 @@ async def debug_chroma(request: ChatRequest):
     except Exception as e:
         logger.error(f"Debug error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+# 5a. VAPI CUSTOM LLM ENDPOINT (OpenAI-compatible SSE)
+@app.post("/vapi/chat")
+async def vapi_chat(request: Request):
+    data = await request.json()
+
+    # Extract message from OpenAI format
+    messages = data.get("messages", [])
+    last_message = next(
+        (m["content"] for m in reversed(messages)
+         if m["role"] == "user"), ""
+    )
+
+    # Extract session id from call metadata
+    session_id = data.get("call", {}).get("id", "default")
+
+    logger.info(f"📞 VAPI request | session={session_id} | msg={last_message[:80]}")
+
+    # Your existing logic — completely untouched
+    result = get_response(last_message, session_id, vector_store)
+    response_text = result["response"]
+
+    # Stream back in OpenAI SSE format
+    async def stream():
+        chunk = {
+            "choices": [{
+                "delta": {"content": response_text},
+                "finish_reason": None
+            }]
+        }
+        yield f"data: {json.dumps(chunk)}\n\n"
+
+        # Final chunk
+        final = {
+            "choices": [{
+                "delta": {},
+                "finish_reason": "stop"
+            }]
+        }
+        yield f"data: {json.dumps(final)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream"
+    )
 
 # 5. RETELL CUSTOM LLM WEBSOCKET
 @app.websocket("/llm-websocket/{call_id}")
