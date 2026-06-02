@@ -530,7 +530,22 @@ Describe these projects with technical depth. DO NOT ask any follow-up questions
         strict_length = "STRICT LENGTH: Must be at least 3 sentences. Hard stop at 120 words."
         max_t = 200
 
-    prompt = f"""{get_system_prompt(session)}{detail_instruction}
+    follow_up_instruction = ""
+    if not is_detail and is_follow_up(message, history) is True:
+        follow_up_instruction = """
+FOLLOW-UP RULE:
+* Continue the current topic.
+* Provide NEW information that was NOT mentioned in the previous assistant response.
+* Expand using additional retrieved context.
+* Never repeat the previous assistant response verbatim.
+* Prefer introducing a different project, use case, capability, industry, feature, or example.
+* If the previous response already discussed Project A, continue with Project B rather than restating Project A.
+* Do not restart the conversation.
+* Do not repeat introductory company information.
+* Keep the response concise (maximum 35 words unless detail_mode is active).
+"""
+
+    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}
 
 Use ONLY the context below to answer. 
 Context: {context}
