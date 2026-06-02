@@ -163,51 +163,101 @@ async def debug_chroma(request: ChatRequest):
         logger.error(f"Debug error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-# 5a. VAPI CUSTOM LLM ENDPOINT (OpenAI-compatible SSE)
-@app.post("/vapi/chat")
-async def vapi_chat(request: Request):
-    data = await request.json()
+# 5a. OPENAI-COMPATIBLE CUSTOM LLM ENDPOINT (For Retell & generic integrations)
+@app.post("/v1/chat/completions")
+async def chat_completions(request: Request):
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
 
-    # Extract message from OpenAI format
+    # Extract messages in OpenAI format
     messages = data.get("messages", [])
+    if not messages:
+        raise HTTPException(status_code=400, detail="Missing messages field")
+
+    # Get the last user message
     last_message = next(
-        (m["content"] for m in reversed(messages)
+        (m["content"] for m in reversed(messages) 
          if m["role"] == "user"), ""
     )
 
-    # Extract session id from call metadata
-    session_id = data.get("call", {}).get("id", "default")
+    # Use 'user' field or standard header or default as the session ID
+    session_id = data.get("user") or request.headers.get("x-retell-call-id") or "openai_session"
+    
+    logger.info(f"🔑 OpenAI-compatible completions request | session={session_id} | msg={last_message[:60]}")
 
-    logger.info(f"📞 VAPI request | session={session_id} | msg={last_message[:80]}")
+    # Seed history from previous messages if any (to maintain continuity)
+    session = session_store.get(session_id)
+    if messages and not session["history"]:
+        session["history"] = [
+            {"role": m["role"], "content": m["content"]}
+            for m in messages[:-1]
+            if m.get("content")
+        ]
+        logger.info(f"🧠 Seeded memory from request history with {len(session['history'])} turns")
 
-    # Your existing logic — completely untouched
-    result = get_response(last_message, session_id, vector_store)
-    response_text = result["response"]
+    # Get response from the router
+    res = get_response(last_message, session_id, vector_store)
+    response_text = res["response"]
 
-    # Stream back in OpenAI SSE format
-    async def stream():
-        chunk = {
+    # Check if streaming is requested
+    stream = data.get("stream", False)
+    
+    if stream:
+        async def event_generator():
+            # Send the text chunk
+            chunk = {
+                "id": f"chatcmpl-{session_id}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "e16-custom-llm",
+                "choices": [{
+                    "index": 0,
+                    "delta": {"content": response_text},
+                    "finish_reason": None
+                }]
+            }
+            yield f"data: {json.dumps(chunk)}\n\n"
+            
+            # Send the stop chunk
+            stop_chunk = {
+                "id": f"chatcmpl-{session_id}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": "e16-custom-llm",
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "stop"
+                }]
+            }
+            yield f"data: {json.dumps(stop_chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(event_generator(), media_type="text/event-stream")
+    
+    else:
+        # Standard non-streaming response format
+        return {
+            "id": f"chatcmpl-{session_id}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": "e16-custom-llm",
             "choices": [{
-                "delta": {"content": response_text},
-                "finish_reason": None
-            }]
-        }
-        yield f"data: {json.dumps(chunk)}\n\n"
-
-        # Final chunk
-        final = {
-            "choices": [{
-                "delta": {},
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": response_text
+                },
                 "finish_reason": "stop"
-            }]
+            }],
+            "usage": {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0
+            }
         }
-        yield f"data: {json.dumps(final)}\n\n"
-        yield "data: [DONE]\n\n"
-
-    return StreamingResponse(
-        stream(),
-        media_type="text/event-stream"
-    )
 
 # 5. RETELL CUSTOM LLM WEBSOCKET
 @app.websocket("/llm-websocket/{call_id}")

@@ -1,24 +1,32 @@
 E16 AI has worked on immersive technology and AI-based projects across multiple domains.
 
-Sample Project Areas:
+Key AI Projects:
 
-1. Educational Simulations
+1. AI-Powered Quality Anomaly Detection & Intelligent Part Verification System
+E16 AI built an advanced AI-driven Computer Vision Quality Inspection Platform for automotive and precision manufacturing industries. The system performs real-time defective part detection, OCR validation of engraved part numbers, and intelligent profile classification. It uses deep learning, PaddleOCR, and OpenCV deployed on edge AI for offline industrial environments. The system automatically rejects mismatched or defective components and provides a smart defect analytics dashboard. This solution reduced manufacturing defects, rework costs, and improved production accuracy with minimal human intervention. Reference: https://e16ai.com/cam-profile
+
+2. AI-Powered PPE Safety Compliance & Workplace Hazard Detection System
+E16 AI developed a Computer Vision and AI-powered PPE Compliance Monitoring Platform for manufacturing, automotive, oil and gas, construction, and mining industries. It uses real-time video intelligence to detect safety helmets, goggles, gloves, reflective vests, face masks, and protective footwear. The system identifies missing PPE, unsafe zone entry, and restricted area violations, then triggers instant alerts including audio sirens, machine stops, and dashboard notifications. Built with YOLOv8, TensorRT, and NVIDIA Jetson edge devices, it integrates with existing CCTV infrastructure. The system reduced workplace accidents, improved EHS compliance, and automated safety enforcement at scale. Reference: https://e16ai.com/ppe
+
+Other Project Areas:
+
+3. Educational Simulations
 E16 AI develops immersive educational simulations that improve student engagement and practical learning experiences.
 
-2. VR Factory Safety Training
+4. VR Factory Safety Training
 The company builds Virtual Reality safety training systems for industrial and enterprise environments.
 
-3. AR Maintenance Systems
+5. AR Maintenance Systems
 E16 AI develops Augmented Reality-based maintenance assistance systems to improve operational efficiency.
 
-4. Medical and Healthcare XR Applications
+6. Medical and Healthcare XR Applications
 The company creates immersive healthcare and medical visualization experiences using XR technologies.
 
-5. Interactive 3D Web Experiences
+7. Interactive 3D Web Experiences
 E16 AI develops WebGL-powered 3D immersive platforms for interactive digital experiences.
 
-6. Enterprise XR Solutions
+8. Enterprise XR Solutions
 The company provides immersive enterprise solutions for collaboration, visualization, onboarding, and workflow optimization.
 
-7. AI and Spatial Computing Projects
+9. AI and Spatial Computing Projects
 E16 AI integrates Artificial Intelligence and Spatial AI technologies into immersive digital systems.

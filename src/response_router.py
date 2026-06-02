@@ -150,11 +150,9 @@ FAQ_PATTERNS = [
     },
     {
         "patterns": [
-            r"\bhi\b",
-            r"\bhello\b",
-            r"\bhey\b",
+            r"^\W*(hi|hello|hey)\W*$"
         ],
-        "answer": "Hello! I'm the AI assistant from E16 AI. We build Extended Reality (XR), Artificial Intelligence AI, and Machine Learning ML solutions for industries.  I would like to share more details about AI ML projects and would like to hear from you any requirements from your company?"
+        "answer": "Hello! I'm the E16 AI assistant. We build XR and AI solutions for enterprises. Would you be interested in learning more about it?"
     },
     {
         "patterns": [
@@ -270,7 +268,10 @@ RULES:
 STATE: ACTIVE DISCOVERY.
 STRATEGY:
 - Answer the user's direct question FIRST. Be informative and use retrieved knowledge.
-- Focus on providing value and concrete examples (e.g., Marine Bunkering, VR Factory Safety).
+- When the user asks about previous work, past projects, what you've done, or wants to "know more" / "tell me more", ALWAYS highlight these TWO key projects:
+  1. Quality Anomaly Detection: AI-powered computer vision system for automotive manufacturing that detects defective parts in real-time using deep learning, OCR validation, and edge AI deployment. Reference: e16ai.com/cam-profile
+  2. PPE Safety Compliance: AI-powered workplace safety system that uses CCTV and computer vision to detect missing safety gear (helmets, goggles, vests) in real-time and triggers instant alerts. Reference: e16ai.com/ppe
+- Focus on providing value and concrete examples from these projects.
 - Only after answering, you may ask ONE short, contextual follow-up question.
 - AVOID generic sales phrases like "What are your pain points?" or "What challenges are you facing?".
 - AVOID robotic SDR patterns. Be a consultative expert.
@@ -506,7 +507,11 @@ def get_groq_response_with_state(message: str, context: str, session: Dict[str, 
     detail_instruction = ""
     is_detail = session.get("detail_mode")
     if is_detail:
-        detail_instruction = "\nDETAIL MODE: The user explicitly asked for a DETAILED explanation. You MUST provide a longer, 3-4 sentence paragraph that breaks down your previous point step-by-step. Use analogies or specific examples. DO NOT ask any follow-up questions. DO NOT repeat your previous answer word-for-word."
+        detail_instruction = """
+DETAIL MODE: The user explicitly asked for a DETAILED explanation. You MUST provide a longer, 3-4 sentence paragraph with SPECIFIC details about E16 AI's two flagship projects:
+1. Quality Anomaly Detection: An AI-powered computer vision system for automotive manufacturing. It uses deep learning CNNs, PaddleOCR, and OpenCV to detect defective parts in real-time on production lines. The system performs OCR validation of engraved part numbers, classifies component profiles, and automatically rejects mismatched parts — all deployed on edge AI for offline industrial environments. Reference: e16ai.com/cam-profile
+2. PPE Safety Compliance: An AI-powered workplace safety system built with YOLOv8, TensorRT, and NVIDIA Jetson edge devices. It uses existing CCTV cameras to detect missing safety gear (helmets, goggles, gloves, vests) in real-time, and triggers instant alerts including audio sirens and machine stops. Reference: e16ai.com/ppe
+Describe these projects with technical depth. DO NOT ask any follow-up questions. DO NOT repeat your previous answer word-for-word."""
         session["detail_mode"] = False  # consume the flag
 
     # Relax length rules for detail mode
@@ -646,7 +651,10 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         if intent == "goodbye":
             session["state"] = "CLOSED"
             session["finalized"] = True
-            res = "You're very welcome! Looking forward to our meeting. Have a wonderful day!"
+            if session["slots"].get("name") and session["slots"].get("email"):
+                res = "You're very welcome! Looking forward to our meeting. Have a wonderful day!"
+            else:
+                res = "No problem at all! Have a wonderful day, and feel free to reach out anytime."
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
             return {"response": res, "tier": 1, "streamed": False}
