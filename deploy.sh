@@ -55,7 +55,7 @@ SERVICE_URL=$(gcloud run services describe "$SERVICE" \
     --format="value(status.url)")
 
 echo "🌐 Service URL  : $SERVICE_URL"
-echo "🔌 WebSocket URL: wss://$(echo $SERVICE_URL | sed 's|https://||')/ws-voice"
+echo "🔌 WebSocket URL: wss://$(echo $SERVICE_URL | sed 's|https://||')/llm-websocket"
 echo ""
 echo "Use the WebSocket URL above in your Retell dashboard."
 echo ""

@@ -80,7 +80,21 @@ async def call_complete(payload: dict):
     date_str = dt.strftime("%Y-%m-%d")
     time_str = dt.strftime("%H:%M:%S")
     
-    # 5. Write to Google Sheets
+    # 5. Extract Slots if Lead is Positive
+    lead_details = ""
+    if sentiment.lower() == "positive":
+        session = session_store.get(call_id)
+        slots = session.get("slots", {})
+        details_list = []
+        if slots:
+            for key, val in slots.items():
+                if val:
+                    details_list.append(f"{key.capitalize()}: {val}")
+        lead_details = ", ".join(details_list) if details_list else "No details captured"
+    else:
+        lead_details = "N/A"
+
+    # 6. Write to Google Sheets
     try:
         logger.info(f"Available env vars on Railway: {list(os.environ.keys())}")
         credentials_json = os.environ.get("GOOGLE_CREDENTIALS_JSON")
@@ -100,12 +114,12 @@ async def call_complete(payload: dict):
         
         service = build("sheets", "v4", credentials=creds)
         
-        row_data = [[date_str, time_str, phone_number, summary, sentiment, status, call_id]]
+        row_data = [[date_str, time_str, phone_number, summary, sentiment, status, call_id, lead_details]]
         
         body = {"values": row_data}
         result = service.spreadsheets().values().append(
             spreadsheetId=sheet_id,
-            range="Sheet1!A:G", # Adjust if your sheet name is different
+            range="Sheet1!A:H", # Adjust if your sheet name is different
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body=body
