@@ -150,7 +150,7 @@ FAQ_PATTERNS = [
     },
     {
         "patterns": [
-            r"^\s*(hi|hello|hey|greetings|hey\s+there|hello\s+there)\b\s*[.,!?]*$"
+            r"^\s*(hi|hello|hey|greetings|yes|yep|yeah)\b.*$"
         ],
         "answer": "Hello! I'm the E16 AI assistant. We build XR and AI solutions for enterprises. Would you be interested in learning more about it?"
     },
