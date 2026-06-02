@@ -534,6 +534,8 @@ Describe these projects with technical depth. DO NOT ask any follow-up questions
     if not is_detail and is_follow_up(message, history) is True:
         follow_up_instruction = """
 FOLLOW-UP RULE:
+* If the user asks to continue, prioritize introducing a NEW retrieved project, case study, product, industry implementation, or customer use case before providing any summary.
+* Never answer a follow-up with generic company descriptions if project-level information exists in the retrieved context.
 * Continue the current topic.
 * Provide NEW information that was NOT mentioned in the previous assistant response.
 * Expand using additional retrieved context.
