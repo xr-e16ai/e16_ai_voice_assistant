@@ -143,8 +143,10 @@ FAQ_PATTERNS = [
             r"\bdon't call me\b",
             r"\bremove me\b",
             r"\bstop calling\b",
-            r"\bstop contacting\b"
-
+            r"\bstop contacting\b",
+            r"\bno\b.*\bthank(s| you)\b",
+            r"\bno thank you\b",
+            r"\bno thanks\b"
         ],
         "answer": "NOT_INTERESTED_END"
     },
