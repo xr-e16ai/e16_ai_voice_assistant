@@ -67,8 +67,15 @@ async def call_complete(payload: dict):
     sentiment = analysis.get("user_sentiment", "Neutral")
     summary = analysis.get("call_summary", "")
     
-    # 3. Status Logic
-    status = "Interested - Follow Up" if sentiment.lower() == "positive" else "Not Interested"
+    # 3. Status and Slots Logic (Checking session store for captured details / scheduling state)
+    session = session_store.get(call_id)
+    slots = session.get("slots", {})
+    has_slots = any(slots.values()) if slots else False
+    state = session.get("state", "ACTIVE_DISCOVERY")
+    
+    # A lead is interested if sentiment is positive OR if slots/scheduling was initiated
+    is_interested = (sentiment.lower() == "positive" or state in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or has_slots)
+    status = "Interested - Follow Up" if is_interested else "Not Interested"
     
     # 4. Date & Time
     timestamp_ms = call_data.get("start_timestamp")
@@ -82,9 +89,7 @@ async def call_complete(payload: dict):
     
     # 5. Extract Slots if Lead is Positive
     lead_details = ""
-    if sentiment.lower() == "positive":
-        session = session_store.get(call_id)
-        slots = session.get("slots", {})
+    if is_interested:
         details_list = []
         if slots:
             for key, val in slots.items():

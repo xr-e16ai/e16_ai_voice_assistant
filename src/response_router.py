@@ -150,7 +150,7 @@ FAQ_PATTERNS = [
     },
     {
         "patterns": [
-            r"^\W*(hi|hello|hey)\W*$"
+            r"^\s*(hi|hello|hey|greetings|hey\s+there|hello\s+there)\b\s*[.,!?]*$"
         ],
         "answer": "Hello! I'm the E16 AI assistant. We build XR and AI solutions for enterprises. Would you be interested in learning more about it?"
     },
@@ -289,9 +289,10 @@ def clean_for_voice(text: str) -> str:
 
 def match_regex(message: str) -> Optional[str]:
     """Tier 1: Instant regex match against hand-written FAQ answers."""
+    cleaned = message.strip()
     for item in FAQ_PATTERNS:
         for pattern in item["patterns"]:
-            if re.search(pattern, message, re.IGNORECASE):
+            if re.search(pattern, cleaned, re.IGNORECASE):
                 return item["answer"]
     return None
 
