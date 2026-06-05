@@ -32,7 +32,8 @@ class SessionStore:
                 "slots": {"name": None, "email": None, "company": None, "location": None},
                 "finalized": False,
                 "discovery_count": 0,
-                "detail_depth": 0
+                "detail_depth": 0,
+                "used_chunks": []
             }
         return self.data[session_id]
 
@@ -132,8 +133,10 @@ FAQ_PATTERNS = [
             r"\bnot me\b",
             r"\byou have the wrong number\b",
             r"\bplease hang up\b",
-            r"\bplease end call\b"
-
+            r"\bplease end call\b",
+            r"\bend the call\b",
+            r"\bend call\b",
+            r"\bhang up\b"
         ],
         "answer": "WRONG_NUMBER_END"
     },
@@ -224,6 +227,7 @@ Never say you are Maya, a human sales rep. You are an AI assistant.
 RULES: 1-2 natural sentences (max 35 words). Use contractions. No lists.
 CONTEXT: Use ONLY retrieved company knowledge. Specifics like "Marine Bunkering" or "XR Blocks" are good.
 HALLUCINATION GUARD: Never invent facts. If unsure, offer a specialist callback.
+CONVERSATIONAL EXCEPTION: If the user complains about your behavior (e.g., "why are you repeating yourself", "you are a bot"), apologize naturally, briefly acknowledge it, and gently steer back to their industry needs. You do not need to use the retrieved knowledge for apologies.
 HALLUCINATION RULES: Never invent percentages, statistics, client names, team sizes, locations, or languages not explicitly in the context. If the answer is not in the context say exactly: That is a great question — let me have one of our specialists follow up with you on that. Can I get your contact details?
 STATISTICS RULE: Never use percentages, numbers, or metrics unless they appear word-for-word in the context below. If no metric is in the context, describe the outcome qualitatively instead. Example: say 'significantly reduced injuries' not '30% fewer injuries'.
 """
@@ -310,14 +314,26 @@ def is_robotic_list(text: str) -> bool:
     return (capitals / len(words)) > 0.3
 
 
-def try_direct_retrieval(message: str, vector_store) -> Optional[str]:
+def try_direct_retrieval(message: str, vector_store, session: Dict[str, Any]) -> Optional[str]:
     """Tier 2: Return knowledge base chunk directly if confidence is high."""
     try:
         results = vector_store.similarity_search_with_score(message, k=2)
         if not results:
             return None
 
-        doc, distance = results[0]
+        doc = None
+        distance = None
+        for r_doc, r_dist in results:
+            content_preview = r_doc.page_content.strip()[:50]
+            if content_preview not in session["used_chunks"]:
+                doc = r_doc
+                distance = r_dist
+                session["used_chunks"].append(content_preview)
+                break
+                
+        if not doc:
+            return None
+
         content = doc.page_content.strip()
         
         # Log distance for visibility
@@ -370,6 +386,8 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
         intent_data = {"intent": "schedule_meeting", "confidence": 0.85}
     elif msg_words.intersection(discovery_words) or any(phrase in msg_lower for phrase in ["tell me", "what is", "how does", "what are", "give me", "show me"]):
         intent_data = {"intent": "discovery", "confidence": 0.90}
+    elif msg_words and msg_words.issubset({"yes", "yeah", "yep", "no", "nah", "nope", "ok", "okay", "sure", "right", "oh", "hm", "hmm", "uh", "um"}):
+        intent_data = {"intent": "other", "confidence": 1.0}
     else:
         # Only call expensive embeddings API if regex misses
         intent_data = intent_classifier.detect(message)
@@ -377,7 +395,7 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
     # Re-verify intent for state MEETING_SCHEDULING / MEETING_BOOKED
     if state in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
         if intent_data.get("intent") == "goodbye":
-            explicit_goodbyes = ["bye", "goodbye", "talk later", "thank you", "see you"]
+            explicit_goodbyes = ["bye", "goodbye", "talk later", "thank you", "thanks", "see you"]
             if not any(eg in msg_lower for eg in explicit_goodbyes):
                 logger.info("👋 Overriding false goodbye intent during scheduling/booking state")
                 intent_data = {"intent": "other", "confidence": 0.5}
@@ -585,14 +603,14 @@ def is_follow_up(message: str, history: List[Dict[str, str]]) -> Union[bool, str
 
     # Check for detail-request patterns first (most specific)
     DETAIL_PATTERNS = [
-        # 1. More + [details, depth, info, breakdown, explanation]
-        r"\bmore\s+(detail|detaik|detil|detais|depth|info|information|explanation|breakdown)s?\b",
+        # 1. More + [details, depth, info, breakdown, explanation, specific]
+        r"\bmore\s+(detail|detaik|detil|detais|depth|info|information|explanation|breakdown|specific)s?\b",
         
         # 2. Detailed + [explanation, breakdown, info, details]
         r"\b(detailed|detaiked)\s+(explanation|breakdown|info|information|detail|detaik)s?\b",
         
-        # 3. Explain + [detail, depth, further, more] (allowing words in between)
-        r"\bexplain\b.*\b(detail|detaik|detil|detais|depth|further|more)s?\b",
+        # 3. Explain + [detail, depth, further, more, specific] (allowing words in between)
+        r"\bexplain\b.*\b(detail|detaik|detil|detais|depth|further|more|specific)s?\b",
         
         # 4. Elaborate / Expand variations
         r"\b(elaborate|expand)\b",
@@ -603,7 +621,7 @@ def is_follow_up(message: str, history: List[Dict[str, str]]) -> Union[bool, str
         
         # 6. Standalone or "in detail"
         r"\bin\s+(detail|detaik|detil|detais|depth)s?\b",
-        r"\b(tell me more about that|tell me more)\b"
+        r"\b(tell me more about that|tell me more|be more specific)\b"
     ]
     for pattern in DETAIL_PATTERNS:
         if re.search(pattern, msg_lower):
@@ -705,22 +723,24 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         res = "Have a great day! Feel free to reach out if you have more questions later."
         return {"response": res, "tier": 1, "streamed": False}
 
-    # 4. Tier 1 — regex
-    regex_hit = match_regex(message)
-    if regex_hit:
-        # Handle rejection sentinel answers
-        if regex_hit == "WRONG_NUMBER_END" or regex_hit == "NOT_INTERESTED_END":
-            # End the call politely
-            response_text = "I’m sorry for the inconvenience. I will end the call now. Have a great day."
-            session["state"] = "CLOSED"
-            session["finalized"] = True
+    # 4. Tier 1 — regex (fallback for non-scheduling states only;
+    #    during scheduling, goodbye/thanks are handled by the slot-aware logic above)
+    if session["state"] not in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+        regex_hit = match_regex(message)
+        if regex_hit:
+            # Handle rejection sentinel answers
+            if regex_hit == "WRONG_NUMBER_END" or regex_hit == "NOT_INTERESTED_END":
+                # End the call politely
+                response_text = "I’m sorry for the inconvenience. I will end the call now. Have a great day."
+                session["state"] = "CLOSED"
+                session["finalized"] = True
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": response_text})
+                return {"response": response_text, "tier": 1, "streamed": False}
+            # Normal FAQ response
             history.append({"role": "user", "content": message})
-            history.append({"role": "agent", "content": response_text})
-            return {"response": response_text, "tier": 1, "streamed": False}
-        # Normal FAQ response
-        history.append({"role": "user", "content": message})
-        history.append({"role": "agent", "content": regex_hit})
-        return {"response": regex_hit, "tier": 1, "streamed": False}
+            history.append({"role": "agent", "content": regex_hit})
+            return {"response": regex_hit, "tier": 1, "streamed": False}
 
 
     # 6. Check for Follow-up / Detail Request
@@ -747,11 +767,19 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         session["detail_depth"] = 0
         session_store.save(session_id, session)
 
+    if session["state"] == "ACTIVE_DISCOVERY" and session["discovery_count"] >= 3:
+        session["state"] = "MEETING_SCHEDULING"
+        res = "Based on what you've shared, I think a quick demo would be the best next step — can I get your name to set one up?"
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 1, "streamed": False}
+
     if session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
         logger.info(f"⚡ High-intent ({intent}) or Scheduling state — skipping Tier 2")
     else:
         # 7. Tier 2 — direct Chroma retrieval
-        direct_hit = try_direct_retrieval(message, vector_store)
+        direct_hit = try_direct_retrieval(message, vector_store, session)
         if direct_hit:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": direct_hit})

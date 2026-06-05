@@ -332,42 +332,17 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
 
                 logger.info(f"🗣️ User said: {last_user_message}")
                 
-                # GREETING GUARD: If this is the user's first reply and it's just
-                # a greeting/acknowledgment (hello, hi, yes, etc.), skip the regex
-                # greeting — the welcome message already greeted them.
-                import re as _re
-                user_turns = [t for t in transcript if t.get("role") == "user"]
-                is_first_user_turn = len(user_turns) <= 1
-                is_simple_greeting = bool(_re.match(
-                    r"^\s*(hi|hello|hey|greetings|yes|yep|yeah|okay|ok|sure)\b.*$",
-                    last_user_message, _re.IGNORECASE
-                ))
-                
-                if is_first_user_turn and is_simple_greeting:
-                    logger.info("👋 First user turn is a greeting — sending follow-up instead of duplicate greeting")
-                    response_text = "Great! We specialize in AI and Extended Reality solutions for enterprises. What industry are you in?"
-                    response_msg = {
-                        "response_type": "response",
-                        "response_id": response_id,
-                        "content": response_text,
-                        "content_complete": True,
-                        "end_call": False
-                    }
-                    session["history"].append({"role": "user", "content": last_user_message})
-                    session["history"].append({"role": "agent", "content": response_text})
-                    session_store.save(call_id, session)
-                    await websocket.send_text(json.dumps(response_msg))
-                    logger.info("📤 Greeting follow-up sent")
-                    continue
-
                 res = get_response(last_user_message, call_id, vector_store)
+                
+                session = session_store.get(call_id)
+                is_closed = session.get("state") == "CLOSED"
                 
                 response_msg = {
                     "response_type": "response",
                     "response_id": response_id,
                     "content": res["response"],
                     "content_complete": True,
-                    "end_call": False
+                    "end_call": is_closed
                 }
                 
                 await websocket.send_text(json.dumps(response_msg))
