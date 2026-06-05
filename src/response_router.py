@@ -650,6 +650,24 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     initial_state = session["state"]
 
+    # 0. FAST-PATH: Tier 1 regex BEFORE expensive intent detection
+    # Only when NOT in scheduling states (scheduling needs detect_intent for slot-aware goodbyes)
+    if session["state"] not in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+        early_regex_hit = match_regex(message)
+        if early_regex_hit:
+            # Handle rejection sentinels
+            if early_regex_hit in ("WRONG_NUMBER_END", "NOT_INTERESTED_END"):
+                response_text = "I'm sorry for the inconvenience. I will end the call now. Have a great day."
+                session["state"] = "CLOSED"
+                session["finalized"] = True
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": response_text})
+                return {"response": response_text, "tier": 1, "streamed": False}
+            # Normal FAQ / greeting response — return instantly
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": early_regex_hit})
+            return {"response": early_regex_hit, "tier": 1, "streamed": False}
+
     # 1. DYNAMIC STATE DETECTION
     intent_data = detect_intent(message, history, session["state"])
     intent = intent_data.get("intent")
