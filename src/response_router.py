@@ -33,7 +33,8 @@ class SessionStore:
                 "finalized": False,
                 "discovery_count": 0,
                 "detail_depth": 0,
-                "used_chunks": []
+                "used_chunks": [],
+                "pending_scheduling": False
             }
         return self.data[session_id]
 
@@ -232,6 +233,26 @@ HALLUCINATION RULES: Never invent percentages, statistics, client names, team si
 STATISTICS RULE: Never use percentages, numbers, or metrics unless they appear word-for-word in the context below. If no metric is in the context, describe the outcome qualitatively instead. Example: say 'significantly reduced injuries' not '30% fewer injuries'.
 """
 
+    if session.get("pending_scheduling"):
+        if not slots.get("name"):
+            next_q = "What's your name?"
+        elif not slots.get("email"):
+            next_q = "What's your email address?"
+        elif not slots.get("company"):
+            next_q = "What company are you from?"
+        elif not slots.get("location"):
+            next_q = "Would an online meeting work for you, or do you have a preferred city or location?"
+        else:
+            next_q = "Our team will reach out to you shortly to schedule the meeting!"
+
+        return base_rules + f"""
+STATE: COMPOUND INTENT (Discovery + Scheduling)
+STRATEGY:
+- Answer the user's question FIRST using the retrieved context.
+- DO NOT ask any normal discovery follow-up questions.
+- End your response EXACTLY with this scheduling question: "{next_q}"
+"""
+
     if state == "CLOSED":
         return base_rules + """
 STATE: CLOSED (Meeting booked or user said goodbye).
@@ -377,7 +398,7 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
 
     schedule_words = {"book", "schedule", "demo", "meeting", "call", "next", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "am", "pm"}
     goodbye_words = {"bye", "goodbye", "thanks", "thank", "see", "nothing"}
-    discovery_words = {"explain", "tell", "what", "how", "describe", "give", "show", "project", "product", "service", "training", "ar", "vr", "xr", "anomaly", "safety", "bunkering", "specialization", "solution"}
+    discovery_words = {"explain", "tell", "what", "how", "describe", "give", "show", "project", "product", "service", "training", "ar", "vr", "xr", "anomaly", "safety", "bunkering", "specialization", "solution", "projects", "atleast", "first", "before", "know", "something", "previous", "work"}
     
     intent_data = None
     if msg_words.intersection(goodbye_words) or any(phrase in msg_lower for phrase in ["thank you", "see you", "talk later", "nothing else"]):
@@ -668,6 +689,12 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     initial_state = session["state"]
 
+    has_discovery = any(kw in msg_lower for kw in ["project", "explain", "tell me", "show me", "work", "know", "first", "before", "atleast"])
+    has_scheduling = any(kw in msg_lower for kw in ["book", "meeting", "schedule", "demo"])
+    if has_discovery and has_scheduling:
+        logger.info("🔀 Compound intent — answering discovery first")
+        session["pending_scheduling"] = True
+
     # 0. FAST-PATH: Tier 1 regex BEFORE expensive intent detection
     # Only when NOT in scheduling states (scheduling needs detect_intent for slot-aware goodbyes)
     if session["state"] not in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
@@ -684,6 +711,10 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             # Normal FAQ / greeting response — return instantly
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": early_regex_hit})
+            if session.get("pending_scheduling"):
+                session["state"] = "MEETING_SCHEDULING"
+                session["pending_scheduling"] = False
+                session_store.save(session_id, session)
             return {"response": early_regex_hit, "tier": 1, "streamed": False}
 
     # 1. DYNAMIC STATE DETECTION
@@ -693,19 +724,24 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     if intent == "schedule_meeting" and confidence > 0.7:
         if session["state"] != "MEETING_SCHEDULING" and session["state"] != "MEETING_BOOKED":
-            logger.info("📅 Scheduling intent detected — switching state")
-            session["state"] = "MEETING_SCHEDULING"
+            if session.get("pending_scheduling"):
+                logger.info("📅 Scheduling intent deferred — compound intent detected")
+            else:
+                logger.info("📅 Scheduling intent detected — switching state")
+                session["state"] = "MEETING_SCHEDULING"
 
     # 2. DETERMINISTIC SLOT EXTRACTION (Only during scheduling)
-    if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+    if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or session.get("pending_scheduling"):
         logger.info("🎯 Running deterministic slot extraction")
         just_transitioned = (initial_state not in ["MEETING_SCHEDULING", "MEETING_BOOKED"])
         session["slots"] = extract_slots(message, session["slots"], force_disable_fallbacks=just_transitioned)
         session_store.save(session_id, session)
 
-        if intent == "discovery" and confidence > 0.6 and session["state"] == "MEETING_SCHEDULING":
-            logger.info("🔍 Pivot back to discovery detected")
+        PIVOT_PHRASES = ["explain", "projects", "tell me", "know more", "first", "before", "atleast", "show me", "what have you", "previous work"]
+        if any(phrase in msg_lower for phrase in PIVOT_PHRASES) and session["state"] == "MEETING_SCHEDULING":
+            logger.info("🔍 Explicit discovery pivot detected")
             session["state"] = "ACTIVE_DISCOVERY"
+            session["pending_scheduling"] = True
 
         if intent == "goodbye":
             session["state"] = "CLOSED"
@@ -740,6 +776,10 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             # Normal FAQ response
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": regex_hit})
+            if session.get("pending_scheduling"):
+                session["state"] = "MEETING_SCHEDULING"
+                session["pending_scheduling"] = False
+                session_store.save(session_id, session)
             return {"response": regex_hit, "tier": 1, "streamed": False}
 
 
@@ -783,6 +823,10 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         if direct_hit:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": direct_hit})
+            if session.get("pending_scheduling"):
+                session["state"] = "MEETING_SCHEDULING"
+                session["pending_scheduling"] = False
+                session_store.save(session_id, session)
             return {"response": direct_hit, "tier": 2, "streamed": False}
 
     # 8. Tier 3 — LLM (with state context)
@@ -834,6 +878,9 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
+        if session.get("pending_scheduling"):
+            session["state"] = "MEETING_SCHEDULING"
+            session["pending_scheduling"] = False
         session_store.save(session_id, session)
         return {"response": response, "tier": 3, "streamed": False}
 
