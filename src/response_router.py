@@ -679,6 +679,21 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         logger.info("🔀 Compound intent — answering discovery first")
         session["pending_scheduling"] = True
 
+    # 0.5. AFFIRMATIVE HANDLER: Intercept "Yes" to greeting
+    AFFIRMATIVE_WORDS = {"yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "why not", "y"}
+    msg_words_clean = set(re.sub(r'[^\w\s]', '', msg_lower).split())
+    if history and msg_words_clean.intersection(AFFIRMATIVE_WORDS) and len(msg_words_clean) < 5:
+        last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+        last_bot = last_bot_entry["content"].lower() if last_bot_entry else ""
+        VERTICAL_SIGNALS = ["would you be interested", "interested in learning", "explore how our xr"]
+        if any(sig in last_bot for sig in VERTICAL_SIGNALS):
+            logger.info("✅ Affirmative to greeting detected — asking industry question")
+            res = "Great! What industry are you in?"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
+
     # 0. FAST-PATH: Tier 1 regex BEFORE expensive intent detection
     # Only when NOT in scheduling states (scheduling needs detect_intent for slot-aware goodbyes)
     if session["state"] not in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
