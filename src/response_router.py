@@ -1,5 +1,6 @@
 import re
 import os
+import time
 import logging
 from typing import Optional, Dict, Any, List, Union
 from dotenv import load_dotenv
@@ -25,6 +26,7 @@ class SessionStore:
         self.data = {}
 
     def get(self, session_id: str) -> Dict[str, Any]:
+        logger.info(f"📋 Session requested: {session_id}")
         if session_id not in self.data:
             self.data[session_id] = {
                 "history": [],
@@ -536,10 +538,8 @@ def get_groq_response_with_state(message: str, context: str, session: Dict[str, 
     is_detail = session.get("detail_mode")
     if is_detail:
         detail_instruction = """
-DETAIL MODE: The user explicitly asked for a DETAILED explanation. You MUST provide a longer, 3-4 sentence paragraph with SPECIFIC details about E16 AI's two flagship projects:
-1. Quality Anomaly Detection: An AI-powered computer vision system for automotive manufacturing. It uses deep learning CNNs, PaddleOCR, and OpenCV to detect defective parts in real-time on production lines. The system performs OCR validation of engraved part numbers, classifies component profiles, and automatically rejects mismatched parts — all deployed on edge AI for offline industrial environments. Reference: e16ai.com/cam-profile
-2. PPE Safety Compliance: An AI-powered workplace safety system built with YOLOv8, TensorRT, and NVIDIA Jetson edge devices. It uses existing CCTV cameras to detect missing safety gear (helmets, goggles, gloves, vests) in real-time, and triggers instant alerts including audio sirens and machine stops. Reference: e16ai.com/ppe
-Describe these projects with technical depth. DO NOT ask any follow-up questions. DO NOT repeat your previous answer word-for-word."""
+DETAIL MODE: The user wants technical specifics. Provide ONE highly precise technical detail about E16 AI's flagship projects (e.g., YOLOv8, TensorRT, NVIDIA Jetson for PPE; deep learning CNNs, PaddleOCR for Anomaly Detection).
+Focus on dense, accurate technical terms. Pick only the single most relevant project to describe. DO NOT repeat your previous answer."""
         session["detail_mode"] = False  # consume the flag
 
     # Relax length rules for detail mode
@@ -548,9 +548,9 @@ Describe these projects with technical depth. DO NOT ask any follow-up questions
     max_t = 70
 
     if is_detail:
-        length_rule = "LENGTH RULE: Provide a detailed, in-depth explanation (3-4 sentences). Do NOT ask any questions."
-        strict_length = "STRICT LENGTH: Must be at least 3 sentences. Hard stop at 120 words."
-        max_t = 200
+        length_rule = "LENGTH RULE: Give ONE specific technical detail about the most relevant project. Then offer to send more information over email."
+        strict_length = "STRICT LENGTH: Maximum 2 sentences. Hard stop at 35 words. End with: 'I can send you more details over email — what's your email address?'"
+        max_t = 70
 
     follow_up_instruction = ""
     if not is_detail and is_follow_up(message, history) is True:
@@ -645,6 +645,7 @@ def is_follow_up(message: str, history: List[Dict[str, str]]) -> Union[bool, str
 def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     """Router: tries Tier 1 → State Machine → Tier 3 in order."""
     session = session_store.get(session_id)
+    logger.info(f"🔁 Session: {session_id} | State: {session['state']} | Slots: {session['slots']}")
     history = session["history"]
     msg_lower = message.lower().strip()
 
@@ -898,7 +899,8 @@ def get_retell_response(data: Dict[str, Any], vector_store) -> Dict[str, Any]:
         return {"response": "Sorry, I didn't catch that.", "metadata": {}}
 
     last_message = transcript[-1].get("content", "").strip()
-    call_id = data.get("call_id", "default")
+    call_id = data.get("call_id") or f"retell_{int(time.time())}"
+    logger.info(f"📞 Retell call_id: {call_id}")
     
     res = get_response(last_message, call_id, vector_store)
     return {"response": res["response"], "metadata": {"tier": res["tier"], "call_id": call_id}}
