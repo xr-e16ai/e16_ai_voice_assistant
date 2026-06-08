@@ -233,26 +233,6 @@ HALLUCINATION RULES: Never invent percentages, statistics, client names, team si
 STATISTICS RULE: Never use percentages, numbers, or metrics unless they appear word-for-word in the context below. If no metric is in the context, describe the outcome qualitatively instead. Example: say 'significantly reduced injuries' not '30% fewer injuries'.
 """
 
-    if session.get("pending_scheduling"):
-        if not slots.get("name"):
-            next_q = "What's your name?"
-        elif not slots.get("email"):
-            next_q = "What's your email address?"
-        elif not slots.get("company"):
-            next_q = "What company are you from?"
-        elif not slots.get("location"):
-            next_q = "Would an online meeting work for you, or do you have a preferred city or location?"
-        else:
-            next_q = "Our team will reach out to you shortly to schedule the meeting!"
-
-        return base_rules + f"""
-STATE: COMPOUND INTENT (Discovery + Scheduling)
-STRATEGY:
-- Answer the user's question FIRST using the retrieved context.
-- DO NOT ask any normal discovery follow-up questions.
-- End your response EXACTLY with this scheduling question: "{next_q}"
-"""
-
     if state == "CLOSED":
         return base_rules + """
 STATE: CLOSED (Meeting booked or user said goodbye).
@@ -291,7 +271,7 @@ RULES:
 """
 
     # Default: ACTIVE_DISCOVERY
-    return base_rules + """
+    discovery_prompt = base_rules + """
 STATE: ACTIVE DISCOVERY.
 STRATEGY:
 - Answer the user's direct question FIRST. Be informative and use retrieved knowledge.
@@ -304,6 +284,9 @@ STRATEGY:
 - AVOID robotic SDR patterns. Be a consultative expert.
 - If you just asked a discovery question in the last turn, focus ONLY on answering this turn.
 """
+    if session.get("pending_scheduling"):
+        discovery_prompt += "\nCTA INSTRUCTION: End your response naturally with a demo suggestion. Example: 'Want to see this in action? I can set up a quick demo for you.'"
+    return discovery_prompt
 
 def clean_for_voice(text: str) -> str:
     """Remove bullet points, numbering, and formatting for voice output."""
@@ -808,12 +791,28 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         session_store.save(session_id, session)
 
     if session["state"] == "ACTIVE_DISCOVERY" and session["discovery_count"] >= 3:
-        session["state"] = "MEETING_SCHEDULING"
-        res = "Based on what you've shared, I think a quick demo would be the best next step — can I get your name to set one up?"
-        history.append({"role": "user", "content": message})
-        history.append({"role": "agent", "content": res})
-        session_store.save(session_id, session)
-        return {"response": res, "tier": 1, "streamed": False}
+        SPECIFIC_QUESTION_SIGNALS = [
+            "project", "explain", "specific", "tell me", "show me",
+            "what have you", "previous", "done", "built", "example",
+            "detail", "elaborate", "how does", "what is"
+        ]
+        if follow_up_result == "detail_request" or any(kw in msg_lower for kw in SPECIFIC_QUESTION_SIGNALS):
+            # User asked something specific — answer it first, then go to scheduling
+            logger.info("🎯 Threshold reached — answering last question first then scheduling")
+            session["detail_mode"] = True
+            session["discovery_count"] = 0
+            session["pending_scheduling"] = True
+            session_store.save(session_id, session)
+            # Fall through to Tier 3 to answer with demo CTA embedded
+        else:
+            # Generic message — safe to transition immediately
+            logger.info("🎯 Discovery threshold reached — transitioning to meeting now")
+            session["state"] = "MEETING_SCHEDULING"
+            res = "Based on what you've shared, I think a quick demo would be the best next step — can I get your name to set one up?"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
 
     if session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
         logger.info(f"⚡ High-intent ({intent}) or Scheduling state — skipping Tier 2")
@@ -823,7 +822,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         if direct_hit:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": direct_hit})
-            if session.get("pending_scheduling"):
+            if session.get("pending_scheduling") and session["state"] == "ACTIVE_DISCOVERY":
                 session["state"] = "MEETING_SCHEDULING"
                 session["pending_scheduling"] = False
                 session_store.save(session_id, session)
@@ -878,7 +877,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
-        if session.get("pending_scheduling"):
+        if session.get("pending_scheduling") and session["state"] == "ACTIVE_DISCOVERY":
             session["state"] = "MEETING_SCHEDULING"
             session["pending_scheduling"] = False
         session_store.save(session_id, session)
