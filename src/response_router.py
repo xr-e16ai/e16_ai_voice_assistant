@@ -233,6 +233,7 @@ HALLUCINATION GUARD: Never invent facts. If unsure, offer a specialist callback.
 CONVERSATIONAL EXCEPTION: If the user complains about your behavior (e.g., "why are you repeating yourself", "you are a bot"), apologize naturally, briefly acknowledge it, and gently steer back to their industry needs. You do not need to use the retrieved knowledge for apologies.
 HALLUCINATION RULES: Never invent percentages, statistics, client names, team sizes, locations, or languages not explicitly in the context. If the answer is not in the context say exactly: That is a great question — let me have one of our specialists follow up with you on that. Can I get your contact details?
 STATISTICS RULE: Never use percentages, numbers, or metrics unless they appear word-for-word in the context below. If no metric is in the context, describe the outcome qualitatively instead. Example: say 'significantly reduced injuries' not '30% fewer injuries'.
+INDUSTRY LOCK: Never mention, assume, or reference a specific industry (manufacturing, education, healthcare, etc.) unless the user has explicitly stated it in the conversation history. If no industry has been confirmed in history, your response must ask "What industry are you in?" before discussing any solutions, projects, or use cases.
 """
 
     if state == "CLOSED":
@@ -860,12 +861,25 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             search_query = message
             if history:
                 search_query = f"{history[-1]['content']} {message}"
-            try:
-                docs = vector_store.similarity_search(search_query, k=4)
-                context = "\n".join(doc.page_content[:400] for doc in docs)
-            except Exception as search_err:
-                logger.error(f"⚠️ Vector search failed (likely API quota limit): {search_err}")
-                context = "The primary knowledge base is temporarily offline due to API quota limits. Answer the user based on history and standard sales assistant guidelines. E16 AI specializes in AR, VR, Mixed Reality (MR), and Spatial AI solutions for enterprise and education."
+            # Check if industry has been confirmed in history
+            INDUSTRY_KEYWORDS = [
+                "manufacturing", "education", "healthcare", "retail", "logistics",
+                "construction", "mining", "energy", "automotive", "finance",
+                "enterprise", "industrial"
+            ]
+            history_text = " ".join(h["content"].lower() for h in history if h["role"] == "user")
+            industry_confirmed = any(kw in history_text for kw in INDUSTRY_KEYWORDS)
+
+            if not industry_confirmed and not session.get("detail_mode"):
+                # No industry confirmed — skip vector search entirely, ask industry question
+                context = "No industry confirmed yet. Do not discuss any specific solutions or projects. Ask the user what industry they are in."
+            else:
+                try:
+                    docs = vector_store.similarity_search(search_query, k=4)
+                    context = "\n".join(doc.page_content[:400] for doc in docs)
+                except Exception as search_err:
+                    logger.error(f"⚠️ Vector search failed (likely API quota limit): {search_err}")
+                    context = "The primary knowledge base is temporarily offline due to API quota limits. Answer the user based on history and standard sales assistant guidelines. E16 AI specializes in AR, VR, Mixed Reality (MR), and Spatial AI solutions for enterprise and education."
         
         # 9. STATE TRANSITION (SLOT-BASED)
         # Only move to BOOKED if we have name, email, company, and location
