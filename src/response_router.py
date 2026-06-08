@@ -427,7 +427,9 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
         "xr", "immersive", "solutions", "for", "in", "on", "with", "an", "a", "this", "that", "these",
         "those", "please", "just", "so", "then", "well", "now", "here", "there", "some", "any", "all",
         "both", "each", "every", "other", "another", "more", "most", "some", "few", "many", "much",
-        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "tomorrow"
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "tomorrow",
+        "gang", "yo", "bro", "dude", "man", "hey", "hi", "hello", "mate",
+        "buddy", "sir", "mam", "madam", "friend", "guys", "folks", "people"
     }
 
     # Spoken email normalization
@@ -526,12 +528,16 @@ def get_groq_response_with_state(message: str, context: str, session: Dict[str, 
     for turn in history[history_window:]:
         history_str += f"{turn['role'].upper()}: {turn['content']}\n"
 
-    # Increment discovery count if we asked a question last turn
-    last_agent_msg = history[-1]["content"] if history and history[-1]["role"] == "agent" else ""
-    if "?" in last_agent_msg:
+    # Increment discovery count based on meaningful user responses
+    MEANINGFUL_SIGNALS = {
+        "manufacturing", "education", "healthcare", "retail", "logistics",
+        "finance", "construction", "mining", "energy", "automotive",
+        "yes", "no", "we", "our", "i", "currently", "nothing", "have",
+        "use", "need", "want", "looking", "trying", "facing", "working"
+    }
+    user_words = set(message.lower().split())
+    if len(message.split()) >= 2 and user_words.intersection(MEANINGFUL_SIGNALS) and len(session["history"]) > 4:
         session["discovery_count"] += 1
-    else:
-        session["discovery_count"] = 0
 
     # DETAIL MODE: expand on last answer without fetching new facts
     detail_instruction = ""
@@ -806,7 +812,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         session["detail_depth"] = 0
         session_store.save(session_id, session)
 
-    if session["state"] == "ACTIVE_DISCOVERY" and session["discovery_count"] >= 3:
+    if session["state"] == "ACTIVE_DISCOVERY" and session["discovery_count"] >= 5:
         SPECIFIC_QUESTION_SIGNALS = [
             "project", "explain", "specific", "tell me", "show me",
             "what have you", "previous", "done", "built", "example",
