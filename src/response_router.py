@@ -157,13 +157,22 @@ FAQ_PATTERNS = [
     {
         "patterns": [
             r"\bnot interested\b",
+            r"\bnot\s+interested\b",
             r"\bdon't call me\b",
+            r"\bdont call me\b",
             r"\bremove me\b",
             r"\bstop calling\b",
             r"\bstop contacting\b",
             r"\bno\b.*\bthank(s| you)\b",
             r"\bno thank you\b",
-            r"\bno thanks\b"
+            r"\bno thanks\b",
+            r"\bnot (really )?interested\b",
+            r"\bi('m| am) not interested\b",
+            r"\bwe('re| are) not interested\b",
+            r"\bnot the right time\b",
+            r"\bnot a good time\b",
+            r"\bplease don't call\b",
+            r"\bdo not call\b",
         ],
         "answer": "NOT_INTERESTED_END"
     },
@@ -612,6 +621,13 @@ POSITIVE_SIGNALS: {session.get('positive_signal_count', 0)}
 DISCOVERY COOLDOWN: {"ACTIVE" if session["discovery_count"] > 0 else "OFF"}
 PITCH_STEP: {session.get('pitch_step', 0)}
 CRITICAL: If LEAD INDUSTRY is not 'Unknown', never ask what industry they are in. If PITCH_STEP is 1, you MUST: (1) pitch E16 AI's specific projects relevant to their industry, (2) state the business value, (3) end with ONE light discovery question. Never echo back what they said. Never use third person. Never claim LEAD COMPANY is an existing customer. If POSITIVE_SIGNALS >= 2, stop discovery and suggest a meeting/demo.
+
+CONVERSATION RULE:
+- The LAST BOT RESPONSE in history is: '{history[-1]['content'] if history and history[-1]['role'] == 'agent' else 'none'}'
+- You are FORBIDDEN from repeating any sentence from that last response.
+- You MUST provide new information not already stated in the last 3 turns.
+- If the user confirmed something (said yes, agreed, showed interest) — move FORWARD in the conversation, do not repeat the same pitch.
+- After two consecutive affirmative responses from the user, you MUST either ask the soft check question or ask for the demo — not repeat the pitch.
 
 {length_rule}
 {strict_length}
