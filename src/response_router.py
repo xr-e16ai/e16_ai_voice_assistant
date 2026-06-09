@@ -1065,7 +1065,7 @@ INSTRUCTION:
         session["detail_depth"] = 0
         session_store.save(session_id, session)
 
-    if session["state"] == "ACTIVE_DISCOVERY" and session["discovery_count"] >= 5:
+    if session["state"] == "ACTIVE_DISCOVERY" and session["discovery_count"] >= 3:
         SPECIFIC_QUESTION_SIGNALS = [
             "project", "explain", "specific", "tell me", "show me",
             "what have you", "previous", "done", "built", "example",
@@ -1132,12 +1132,13 @@ INSTRUCTION:
             session["value_pitched"] = True
         
         # Advance pitch_step based on strong signals
+        # Flow: Greeting(0) → Industry Pitch(1) → Discovery Question(2) → Meeting Ask(3)
         if session.get("positive_signal_count", 0) >= 2:
-            session["pitch_step"] = 3  # Jump to demo ask
-            logger.info("🎯 2+ positive signals — advancing to meeting suggestion")
+            session["pitch_step"] = 3  # 2nd signal → meeting ask
+            logger.info("🎯 2 positive signals — advancing to meeting ask")
         elif session.get("positive_signal_count", 0) >= 1 and session.get("pitch_step", 0) < 2:
-            session["pitch_step"] = 2  # Advance to qualification
-            logger.info("📈 1 positive signal — advancing to qualification")
+            session["pitch_step"] = 2  # 1st signal → discovery question
+            logger.info("📈 1 positive signal — advancing to discovery question")
         
         session_store.save(session_id, session)
 
