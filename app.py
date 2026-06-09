@@ -146,6 +146,21 @@ async def health():
         "protocol": "retell-custom-llm"
     }
 
+@app.post("/init_session")
+async def init_session(data: dict):
+    session_id = data.get("session_id")
+    if not session_id:
+        return {"status": "error", "message": "session_id required"}
+    session = session_store.get(session_id)
+    session["lead"] = {
+        "name": data.get("name", ""),
+        "company": data.get("company", ""),
+        "industry": data.get("industry", ""),
+        "phone": data.get("phone", "")
+    }
+    session_store.save(session_id, session)
+    return {"status": "ok", "session_id": session_id}
+
 @app.post("/chat")
 async def chat(request: ChatRequest):
     start_time = time.perf_counter()

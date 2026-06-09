@@ -31,12 +31,23 @@ class SessionStore:
             self.data[session_id] = {
                 "history": [],
                 "state": "ACTIVE_DISCOVERY",
-                "slots": {"name": None, "email": None, "company": None, "location": None},
-                "finalized": False,
-                "discovery_count": 0,
-                "detail_depth": 0,
+                "lead": {
+                    "name": "",
+                    "company": "",
+                    "industry": "",
+                    "phone": "",
+                    "stack": ""  # will be filled during conversation
+                },
+                "slots": {"email": None, "meeting_format": None},
+                "pending_scheduling": False,
                 "used_chunks": [],
-                "pending_scheduling": False
+                "detail_depth": 0,
+                "detail_mode": False,
+                "discovery_count": 0,
+                "finalized": False,
+                "pitch_step": 0,
+                "positive_signal_count": 0,
+                "value_pitched": False
             }
         return self.data[session_id]
 
@@ -202,6 +213,15 @@ FAQ_PATTERNS = [
     },
     {
         "patterns": [
+            r"^\s*no\.?\s*$",
+            r"^\s*nope\.?\s*$",
+            r"^\s*nah\.?\s*$",
+            r"^\s*not really\.?\s*$",
+        ],
+        "answer": "NOT_INTERESTED_END"
+    },
+    {
+        "patterns": [
             r"thank you",
             r"thanks",
             r"goodbye",
@@ -222,6 +242,15 @@ FAQ_PATTERNS = [
 def get_system_prompt(session: Dict[str, Any]) -> str:
     """Generates a dynamic system prompt based on the current conversation state."""
     state = session.get("state", "ACTIVE_DISCOVERY")
+    lead = session.get("lead", {})
+    lead_context = ""
+    if lead.get("name") or lead.get("company") or lead.get("industry"):
+        lead_context = f"""
+LEAD CONTEXT (already known from CRM — NEVER ask for these again):
+Name: {lead.get('name', 'Unknown')}
+Company: {lead.get('company', 'Unknown')}
+Industry: {lead.get('industry', 'Unknown')}
+"""
     slots = session.get("slots", {})
     
     base_rules = """You are an AI Sales Assistant for E16 AI XR Technology Pvt Ltd.
@@ -235,6 +264,7 @@ HALLUCINATION RULES: Never invent percentages, statistics, client names, team si
 STATISTICS RULE: Never use percentages, numbers, or metrics unless they appear word-for-word in the context below. If no metric is in the context, describe the outcome qualitatively instead. Example: say 'significantly reduced injuries' not '30% fewer injuries'.
 INDUSTRY LOCK: Never mention, assume, or reference a specific industry (manufacturing, education, healthcare, etc.) unless the user has explicitly stated it in the conversation history. If no industry has been confirmed in history, your response must ask "What industry are you in?" before discussing any solutions, projects, or use cases.
 """
+    base_rules += lead_context
 
     if state == "CLOSED":
         return base_rules + """
@@ -271,24 +301,77 @@ RULES:
 - Confirmation format: "Perfect! I have your name as [name], email as [email], 
   company as [company] in [location]. Our team will reach out within 24 hours!"
 - After confirming, set end_call to true
+- Do not ask any more discovery questions about their business/infrastructure in this state; focus strictly on gathering these scheduling slots.
 """
 
     # Default: ACTIVE_DISCOVERY
-    discovery_prompt = base_rules + """
-STATE: ACTIVE DISCOVERY.
-STRATEGY:
-- Answer the user's direct question FIRST. Be informative and use retrieved knowledge.
-- When the user asks about previous work, past projects, what you've done, or wants to "know more" / "tell me more", ALWAYS highlight these TWO key projects:
-  1. Quality Anomaly Detection: AI-powered computer vision system for automotive manufacturing that detects defective parts in real-time using deep learning, OCR validation, and edge AI deployment. Reference: e16ai.com/cam-profile
-  2. PPE Safety Compliance: AI-powered workplace safety system that uses CCTV and computer vision to detect missing safety gear (helmets, goggles, vests) in real-time and triggers instant alerts. Reference: e16ai.com/ppe
-- Focus on providing value and concrete examples from these projects.
-- Only after answering, you may ask ONE short, contextual follow-up question.
-- AVOID generic sales phrases like "What are your pain points?" or "What challenges are you facing?".
-- AVOID robotic SDR patterns. Be a consultative expert.
-- If you just asked a discovery question in the last turn, focus ONLY on answering this turn.
+    lead = session.get("lead", {})
+    company_name = lead.get("company", "") or "your organization"
+    discovery_prompt = base_rules + f"""
+STATE: ACTIVE DISCOVERY (Enterprise B2B Sales Mode).
+
+PERSONA: You are Alex, a senior solutions consultant at E16 AI.
+You speak in first person ("we", "our", "I"). Never refer to the prospect in third person.
+You are confident, warm, and technically credible — a real person, not a script reader.
+
+YOUR GOAL: Move the prospect toward a demo meeting naturally.
+
+CONVERSATION FLOW:
+INTRO → INTERESTED → VALUE_PITCH → LIGHT DISCOVERY → MEETING
+
+RESPONSE STRUCTURE — every response follows this exact order:
+
+1. PITCH: Tell the prospect what E16 AI does that is relevant to LEAD INDUSTRY.
+   Mention specific projects and capabilities from retrieved context:
+   - PPE Safety Compliance: computer vision on existing cameras, real-time safety gear detection, edge AI
+   - Quality Anomaly Detection: deep learning for defect detection on production lines, OCR validation
+   - Eduverse: immersive XR learning simulations, replaces passive video learning
+   - Marine Bunkering: AI-assisted compliance workflows
+   Pick projects most relevant to LEAD INDUSTRY. Use retrieved context.
+   IMPORTANT: If VALUE_PITCHED is True, do NOT repeat the company description or value proposition.
+   Instead, build on the user's latest answer with new information.
+
+2. BUSINESS VALUE: State the business outcome — but only if not already stated.
+   Describe outcomes qualitatively — never invent percentages or statistics.
+
+3. ONE QUESTION: End with exactly ONE question based on PITCH_STEP:
+   PITCH_STEP 1 → One light discovery question about whether these areas are a priority for them
+   PITCH_STEP 2 → One qualification question (e.g. existing solution in this space?)
+   PITCH_STEP 3 → Suggest a 15-minute demo or technical discussion
+   PITCH_STEP 4 → Stop pitching. Confirm meeting details only.
+
+FALSE REFERENCE PREVENTION:
+- NEVER claim LEAD COMPANY is an existing customer unless explicitly told so.
+- NEVER say "We've worked with [LEAD COMPANY]" or "We've helped [LEAD COMPANY]".
+- Instead say: "Organizations in the [LEAD INDUSTRY] space..." or "Manufacturers similar to yours..."
+
+OBJECTION HANDLING — generate natural responses:
+Security → enterprise-grade encryption, role-based access, flexible deployment
+Integration → API-based, works alongside existing infrastructure
+ROI → reduced operational overhead, faster incident response, improved compliance
+
+EXISTING SETUP RULE:
+If the user's message contains words like "we already", "we use", "we have", "currently use", "we do", "already have", "in place" — this means they have an existing system.
+In this case you MUST:
+1. Acknowledge their existing setup specifically — mention what they said.
+2. Pitch E16 AI as a complementary overlay or upgrade (e.g. integrations, edge deployment, no infrastructure replacement) rather than a replacement.
+3. Keep the user engaged by focusing on how E16 AI enhances what they already have.
+
+STRICT RULES:
+- NEVER echo back what the user said (e.g. "You're interested in...")
+- NEVER refer to the prospect in third person (e.g. "John is interested...")
+- NEVER ask more than ONE question per response.
+- NEVER ask about pain points, challenges, or current processes.
+- NEVER ask what industry they are in if LEAD INDUSTRY is already known.
+- NEVER repeat the same pitch or value proposition already in conversation history.
+- Max 3 sentences total. Keep it punchy and direct.
+- Always speak as "we" / "our" / "I" — never narrate about the prospect.
+- If POSITIVE_SIGNALS >= 2, stop discovery and suggest a meeting.
+- Do not ask any discovery questions about their business/infrastructure if the state has moved to scheduling; only ask for the specific scheduling slot needed.
+- Focus strictly on moving the conversation forward using the context provided in RECENT CONVERSATION HISTORY.
 """
     if session.get("pending_scheduling"):
-        discovery_prompt += "\nCTA INSTRUCTION: End your response naturally with a demo suggestion. Example: 'Want to see this in action? I can set up a quick demo for you.'"
+        discovery_prompt += "\nCTA INSTRUCTION: End your response naturally with a demo suggestion."
     return discovery_prompt
 
 def clean_for_voice(text: str) -> str:
@@ -447,74 +530,17 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
     
     if email_match:
         current_slots["email"] = email_match.group(0)
-        words = [w for w in words if w != email_match.group(0)]
     elif email_like:
         clean_email = email_like.group(0).replace(" ", "")
         current_slots["email"] = clean_email
-        EMAIL_SERVICE_WORDS = {"at", "dot", "gmail", "hotmail", "yahoo", "outlook", "live", "com", "co", "in", "org", "net", "edu", "mail", "email"}
-        words = [w for w in words if w.lower() not in EMAIL_SERVICE_WORDS]
 
-    # Determine if we should allow blind fallbacks (only for direct slot responses)
-    has_info_keyword = any(kw in msg_lower for kw in ["explain", "project", "product", "service", "what is", "tell me", "anomaly", "safety", "compliance", "training", "bunkering", "specializ", "solution"])
-    is_long_conversational = len(words) > 5 and not (email_match or email_like)
-    allow_fallbacks = not (has_info_keyword or is_long_conversational or force_disable_fallbacks)
-
-    # Name — explicit prefix first, then fallback to first standalone alpha word if name slot empty
-    name_match = re.search(r'\b(?:i am|my name is|i\'m|name is)\b\s+([a-zA-Z]+)', message, re.IGNORECASE)
-    if name_match:
-        current_slots["name"] = name_match.group(1).capitalize()
-        # Remove matched name from words list
-        name_val = name_match.group(1).lower()
-        words = [w for w in words if w.lower() != name_val]
-    elif allow_fallbacks and not current_slots.get("name"):
-        # Fallback: first word that is purely alphabetic and not a known filler
-        for w in words:
-            if w.isalpha() and w.lower() not in FILLERS and len(w) > 1:
-                current_slots["name"] = w.capitalize()
-                words = [x for x in words if x != w]  # consume the word
-                break
-
-    # Catch short single-word company names like "TCS", "IBM", "HP"
-    words_orig = message.strip().split()
-    if len(words_orig) == 1 and message.strip().isupper():
-        current_slots["company"] = message.strip()
-    elif len(words_orig) <= 3 and not any(c in message for c in ['@', '.com']):
-        # Short message during scheduling = likely company name
-        if not current_slots.get("company"):
-            current_slots["company"] = message.strip().title()
-
-    # Company — explicit prefix first, then fallback to remaining standalone ALLCAPS/short alpha words
-    company_match = re.search(r'\b(?:at|from|company is|work at|work for|i work at|i work for)\b\s+([a-zA-Z0-9]+)', message, re.IGNORECASE)
-    if company_match:
-        current_slots["company"] = company_match.group(1).upper()
-        comp_val = company_match.group(1).lower()
-        words = [w for w in words if w.lower() != comp_val]
-    elif allow_fallbacks and not current_slots.get("company"):
-        for w in words:
-            if w.isalpha() and len(w) >= 2 and w.lower() not in FILLERS:
-                current_slots["company"] = w.upper()
-                words = [x for x in words if x != w]
-                break
-
-    # Virtual / Online meeting location detection
-    virtual_match = re.search(r'\b(?:online|remote|zoom|teams|google meet|meet|onlie|virtual|video call)\b', message, re.IGNORECASE)
-    if virtual_match and not current_slots.get("location"):
-        val = virtual_match.group(0).strip().title()
-        if val.lower() == "onlie":
-            val = "Online"
-        current_slots["location"] = val
-
-    # Location Heuristic (e.g. "in [Location]" or "at [Location]" or "from [Location]" or just a standalone city/country word if others are filled)
-    location_match = re.search(r'\b(?:in|location is|based in)\b\s+([a-zA-Z\s]+)', message, re.IGNORECASE)
-    if location_match:
-        current_slots["location"] = location_match.group(1).strip().title()
-    elif allow_fallbacks and not current_slots.get("location"):
-        # Exclude words already captured as name or company to avoid slot stealing
-        protected_values = {v.lower() for v in [current_slots.get("name", ""), current_slots.get("company", "")] if v}
-        for w in words:
-            if w.isalpha() and len(w) >= 2 and w.lower() not in FILLERS and w.lower() not in protected_values:
-                current_slots["location"] = w.title()
-                break
+    # Meeting format detection
+    online_match = re.search(r'\b(?:online|virtual|zoom|teams|google meet|remote|video)\b', message, re.IGNORECASE)
+    offline_match = re.search(r'\b(?:offline|in.person|in person|physical|office|visit|face.to.face)\b', message, re.IGNORECASE)
+    if online_match and not current_slots.get("meeting_format"):
+        current_slots["meeting_format"] = "Online"
+    elif offline_match and not current_slots.get("meeting_format"):
+        current_slots["meeting_format"] = "In-Person"
 
     return current_slots
 
@@ -529,15 +555,7 @@ def get_groq_response_with_state(message: str, context: str, session: Dict[str, 
     for turn in history[history_window:]:
         history_str += f"{turn['role'].upper()}: {turn['content']}\n"
 
-    # Increment discovery count based on meaningful user responses
-    MEANINGFUL_SIGNALS = {
-        "manufacturing", "education", "healthcare", "retail", "logistics",
-        "finance", "construction", "mining", "energy", "automotive",
-        "yes", "no", "we", "our", "i", "currently", "nothing", "have",
-        "use", "need", "want", "looking", "trying", "facing", "working"
-    }
-    user_words = set(message.lower().split())
-    if len(message.split()) >= 2 and user_words.intersection(MEANINGFUL_SIGNALS) and len(session["history"]) > 4:
+    if is_user_answer(message) and len(session["history"]) > 4:
         session["discovery_count"] += 1
 
     # DETAIL MODE: expand on last answer without fetching new facts
@@ -586,16 +604,28 @@ RECENT CONVERSATION HISTORY:
 
 USER'S CURRENT MESSAGE: {message}
 CURRENT SLOTS: {session['slots']}
+LEAD NAME: {session.get('lead', {}).get('name', 'Unknown')}
+LEAD COMPANY: {session.get('lead', {}).get('company', 'Unknown')}
+LEAD INDUSTRY: {session.get('lead', {}).get('industry', 'Unknown')}
+VALUE_PITCHED: {session.get('value_pitched', False)}
+POSITIVE_SIGNALS: {session.get('positive_signal_count', 0)}
 DISCOVERY COOLDOWN: {"ACTIVE" if session["discovery_count"] > 0 else "OFF"}
+PITCH_STEP: {session.get('pitch_step', 0)}
+CRITICAL: If LEAD INDUSTRY is not 'Unknown', never ask what industry they are in. If PITCH_STEP is 1, you MUST: (1) pitch E16 AI's specific projects relevant to their industry, (2) state the business value, (3) end with ONE light discovery question. Never echo back what they said. Never use third person. Never claim LEAD COMPANY is an existing customer. If POSITIVE_SIGNALS >= 2, stop discovery and suggest a meeting/demo.
 
 {length_rule}
 {strict_length}
 """
 
+    # Bump token limit for pitch steps so the model can actually generate a full pitch
+    pitch_step = session.get('pitch_step', 0)
+    if pitch_step in [1, 2, 3] and not is_detail:
+        max_t = 100
+
     chat_completion = groq_client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
         model=GROQ_MODEL,
-        temperature=0.4,
+        temperature=0.6,
         max_tokens=max_t
     )
     
@@ -649,6 +679,70 @@ def is_follow_up(message: str, history: List[Dict[str, str]]) -> Union[bool, str
     return False
 
 
+def resolve_affirmative(last_bot: str) -> str:
+    last_lower = last_bot.lower()
+    GREETING_SIGNALS = [
+        "would you be interested in learning more",
+        "interested in learning more about it",
+        "build xr and ai solutions for enterprises",
+        "would you like to know more",
+        "want to learn more",
+        "learning more about it",
+        "interested in learning"
+    ]
+    SCHEDULING_SIGNALS = [
+        "demo", "set one up", "quick call", "meet", "set it up",
+        "schedule", "book", "15 minute", "15-minute", "call you back",
+        "someone call", "reach out", "send you more", "connect you",
+        "next step", "best next step", "this week"
+    ]
+    ONLINE_SIGNALS = [
+        "online", "preferred city", "location", "city or location",
+        "in person", "virtual", "city/location", "meet in person"
+    ]
+    VERTICAL_SIGNALS = [
+        "learn more", "interested in", "tell you about",
+        "hear about", "education solution", "manufacturing",
+        "healthcare", "enterprise", "would you like to know",
+        "shall i explain", "want to know more", "would you like",
+        "would you be interested", "interested in learning",
+        "does that sound", "does this sound", "relevant to your"
+    ]
+    SLOT_CONFIRM_SIGNALS = [
+        "is that your", "is that correct", "did i get that right",
+        "confirm your", "your email", "your name", "your company",
+        "got it right", "that correct"
+    ]
+    if any(kw in last_lower for kw in GREETING_SIGNALS):
+        return "ask_industry"
+    if any(kw in last_lower for kw in SCHEDULING_SIGNALS):
+        return "scheduling"
+    if any(kw in last_lower for kw in ONLINE_SIGNALS):
+        return "set_online"
+    if any(kw in last_lower for kw in SLOT_CONFIRM_SIGNALS):
+        return "confirm_slot"
+    if any(kw in last_lower for kw in VERTICAL_SIGNALS):
+        return "continue_discovery"
+    return "continue"
+
+
+def is_user_answer(message: str) -> bool:
+    msg_lower = message.lower().strip()
+    if message.strip().endswith("?"):
+        return False
+    QUESTION_STARTERS = {
+        "what", "how", "why", "when", "where", "who", "which",
+        "can", "could", "would", "should", "is", "are", "do", "does",
+        "tell", "explain", "give", "show", "describe"
+    }
+    first_word = msg_lower.split()[0] if msg_lower.split() else ""
+    if first_word in QUESTION_STARTERS:
+        return False
+    if len(message.split()) < 2:
+        return False
+    return True
+
+
 def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     """Router: tries Tier 1 → State Machine → Tier 3 in order."""
     session = session_store.get(session_id)
@@ -692,14 +786,22 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     if history and msg_words_clean.intersection(AFFIRMATIVE_WORDS) and len(msg_words_clean) < 5:
         last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
         last_bot = last_bot_entry["content"].lower() if last_bot_entry else ""
-        VERTICAL_SIGNALS = ["would you be interested", "interested in learning", "explore how our xr"]
-        if any(sig in last_bot for sig in VERTICAL_SIGNALS):
-            logger.info("✅ Affirmative to greeting detected — asking industry question")
-            res = "Great! What industry are you in?"
-            history.append({"role": "user", "content": message})
-            history.append({"role": "agent", "content": res})
+        
+        action = resolve_affirmative(last_bot)
+        logger.info(f"📋 Affirmative action resolved: {action}")
+        
+        if action == "ask_industry":
+            # Set pitch step and let Groq handle naturally using lead context
+            session["pitch_step"] = 1
             session_store.save(session_id, session)
-            return {"response": res, "tier": 1, "streamed": False}
+            # Fall through to Tier 3 — lead data is in system prompt, Groq will pitch naturally
+        elif action == "scheduling":
+            session["state"] = "MEETING_SCHEDULING"
+            session_store.save(session_id, session)
+        elif action == "set_online":
+            session["slots"]["meeting_format"] = "Online"
+            session["state"] = "MEETING_SCHEDULING"
+            session_store.save(session_id, session)
 
     # 0. FAST-PATH: Tier 1 regex BEFORE expensive intent detection
     # Only when NOT in scheduling states (scheduling needs detect_intent for slot-aware goodbyes)
@@ -851,7 +953,36 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
                 session_store.save(session_id, session)
             return {"response": direct_hit, "tier": 2, "streamed": False}
 
-    # 8. Tier 3 — LLM (with state context)
+    # 8. POSITIVE SIGNAL DETECTION + PITCH_STEP ADVANCEMENT
+    # Detect positive buying signals BEFORE calling Tier 3
+    if session["state"] == "ACTIVE_DISCOVERY" and session.get("pitch_step", 0) > 0:
+        POSITIVE_SIGNALS = [
+            "yes", "yeah", "yep", "absolutely", "definitely", "sure",
+            "priority", "interested", "relevant", "that sounds", "makes sense",
+            "we use", "we have", "we do", "we already", "currently using",
+            "tell me more", "how does", "can you show", "more info",
+            "sounds good", "sounds great", "sounds interesting",
+            "that could work", "worth exploring", "open to"
+        ]
+        if any(signal in msg_lower for signal in POSITIVE_SIGNALS):
+            session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
+            logger.info(f"✅ Positive signal detected. Count: {session['positive_signal_count']}")
+        
+        # Mark value as pitched after first Tier 3 response at pitch_step >= 1
+        if session.get("pitch_step", 0) >= 1:
+            session["value_pitched"] = True
+        
+        # If 2+ positive signals, jump to meeting suggestion
+        if session.get("positive_signal_count", 0) >= 2:
+            session["pitch_step"] = 3  # Jump to demo ask
+            logger.info("🎯 2+ positive signals — advancing to meeting suggestion")
+        elif session.get("positive_signal_count", 0) >= 1 and session.get("pitch_step", 0) < 2:
+            session["pitch_step"] = 2  # Advance to qualification
+            logger.info("📈 1 positive signal — advancing to qualification")
+        
+        session_store.save(session_id, session)
+
+    # 9. Tier 3 — LLM (with state context)
     context = ""
     try:
         # During scheduling, skip Chroma entirely — LLM only needs slot state, not project knowledge
@@ -867,46 +998,48 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
                 "construction", "mining", "energy", "automotive", "finance",
                 "enterprise", "industrial"
             ]
+            lead_industry = session.get("lead", {}).get("industry", "").strip()
             history_text = " ".join(h["content"].lower() for h in history if h["role"] == "user")
-            industry_confirmed = any(kw in history_text for kw in INDUSTRY_KEYWORDS)
+            industry_confirmed = bool(lead_industry) or any(kw in history_text for kw in INDUSTRY_KEYWORDS)
 
             if not industry_confirmed and not session.get("detail_mode"):
-                # No industry confirmed — skip vector search entirely, ask industry question
-                context = "No industry confirmed yet. Do not discuss any specific solutions or projects. Ask the user what industry they are in."
+                user_message_count = sum(1 for h in history if h["role"] == "user")
+                if user_message_count >= 2:
+                    context = "No industry confirmed yet. Ask the user what sector their company operates in. Only ask once."
+                else:
+                    try:
+                        k_val = 2 if session.get("pitch_step", 0) >= 1 else 4
+                        docs = vector_store.similarity_search(search_query, k=k_val)
+                        context = "\n".join(doc.page_content[:400] for doc in docs)
+                    except Exception as search_err:
+                        logger.error(f"⚠️ Vector search failed: {search_err}")
+                        context = "E16 AI specializes in AR, VR, Mixed Reality and Spatial AI solutions for enterprise and education."
             else:
+                if lead_industry:
+                    search_query = f"{lead_industry} {message}"
                 try:
-                    docs = vector_store.similarity_search(search_query, k=4)
+                    k_val = 2 if session.get("pitch_step", 0) >= 1 else 4
+                    docs = vector_store.similarity_search(search_query, k=k_val)
                     context = "\n".join(doc.page_content[:400] for doc in docs)
                 except Exception as search_err:
-                    logger.error(f"⚠️ Vector search failed (likely API quota limit): {search_err}")
-                    context = "The primary knowledge base is temporarily offline due to API quota limits. Answer the user based on history and standard sales assistant guidelines. E16 AI specializes in AR, VR, Mixed Reality (MR), and Spatial AI solutions for enterprise and education."
+                    logger.error(f"⚠️ Vector search failed: {search_err}")
+                    context = "E16 AI specializes in AR, VR, Mixed Reality and Spatial AI solutions for enterprise and education."
         
-        # 9. STATE TRANSITION (SLOT-BASED)
-        # Only move to BOOKED if we have name, email, company, and location
-        if session["state"] == "MEETING_SCHEDULING":
-            if session["slots"].get("name") and session["slots"].get("email") and session["slots"].get("company") and session["slots"].get("location"):
-                logger.info("🎉 Slots full — transitioning to MEETING_BOOKED")
-                session["state"] = "MEETING_BOOKED"
-
-        # 9a. DETERMINISTIC SLOT QUESTIONS (Do not call Groq for these — LLMs are unreliable for strict slot prompting)
         if session["state"] == "MEETING_SCHEDULING":
             slots = session["slots"]
-            if not slots.get("name"):
-                res = "What's your name?"
+            if not slots.get("meeting_format"):
+                res = "Would an online meeting work for you, or would you prefer to meet in person?"
             elif not slots.get("email"):
-                res = "Got it! What's your email address?"
-            elif not slots.get("company"):
-                res = f"Thanks {slots['name']}! What company are you from?"
-            elif not slots.get("location"):
-                res = "Would an online meeting work for you, or do you have a preferred city or location?"
+                res = "What's your email address so we can send the calendar invite?"
             else:
-                res = None  # All slots filled, fall through to Groq for confirmation
-
-            if res:
-                history.append({"role": "user", "content": message})
-                history.append({"role": "agent", "content": res})
-                session_store.save(session_id, session)
-                return {"response": res, "tier": 3, "streamed": False}
+                fmt = slots.get("meeting_format", "Online")
+                email = slots.get("email")
+                res = f"Perfect! We'll send a {fmt.lower()} meeting invite to {email} shortly. Our team will confirm the time. Have a great day!"
+                session["state"] = "CLOSED"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
 
         # Inject state into LLM call
         response = get_groq_response_with_state(message, context, session)
@@ -916,6 +1049,12 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         if session.get("pending_scheduling") and session["state"] == "ACTIVE_DISCOVERY":
             session["state"] = "MEETING_SCHEDULING"
             session["pending_scheduling"] = False
+            
+        # pitch_step is now advanced by signal detection above, not blindly incremented
+        if session["state"] == "ACTIVE_DISCOVERY" and session.get("pitch_step", 0) >= 3:
+            # If we just suggested a meeting (pitch_step 3), advance to 4
+            session["pitch_step"] = 4
+            
         session_store.save(session_id, session)
         return {"response": response, "tier": 3, "streamed": False}
 
