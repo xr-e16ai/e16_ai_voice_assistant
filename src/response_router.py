@@ -780,8 +780,6 @@ def resolve_affirmative(last_bot: str) -> str:
         return "set_online"
     if any(kw in last_lower for kw in SLOT_CONFIRM_SIGNALS):
         return "confirm_slot"
-    if any(kw in last_lower for kw in VERTICAL_SIGNALS):
-        return "continue_discovery"
     return "continue"
 
 
