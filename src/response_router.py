@@ -345,7 +345,11 @@ RESPONSE STRUCTURE — every response follows this exact order:
 
 3. ONE QUESTION: End with exactly ONE question based on PITCH_STEP:
    PITCH_STEP 1 → One light discovery question about whether these areas are a priority for them
-   PITCH_STEP 2 → One qualification question (e.g. existing solution in this space?)
+   PITCH_STEP 2 → benefit-led relevance check. Do NOT ask "would our solution be a good fit?" or "does this sound relevant?". Instead ask something that assumes relevance and probes pain:
+       Manufacturing → "Does reducing manual inspection effort on your lines sound like something worth exploring?"
+       Education → "Does improving student engagement beyond what Moodle offers sound worth a look?"
+       Healthcare → "Does cutting compliance violations without adding headcount sound interesting?"
+       Unknown → "Does reducing operational overhead while improving quality sound worth a 15-minute conversation?"
    PITCH_STEP 3 → Suggest a 15-minute demo or technical discussion
    PITCH_STEP 4 → Stop pitching. Confirm meeting details only.
 
@@ -365,6 +369,16 @@ In this case you MUST:
 1. Acknowledge their existing setup specifically — mention what they said.
 2. Pitch E16 AI as a complementary overlay or upgrade (e.g. integrations, edge deployment, no infrastructure replacement) rather than a replacement.
 3. Keep the user engaged by focusing on how E16 AI enhances what they already have.
+
+LOW MATURITY PROSPECT RULE:
+If CONFIRMED FROM CONVERSATION contains "No existing AI/automation system — low maturity prospect":
+- Switch from integration-focused pitch to adoption-focused pitch.
+- Do NOT mention APIs, integrations, or connecting to existing systems.
+- Instead focus on: ease of deployment, minimal setup, works out of the box, edge AI runs offline.
+- Use simpler language. Avoid jargon.
+- Frame it as: "You don't need to have anything in place — our system deploys standalone."
+- The goal is to remove fear of complexity, not showcase technical depth.
+- After one adoption-focused statement, ask: "Would seeing it in action for 15 minutes help you decide?"
 
 STRICT RULES:
 - NEVER echo back what the user said (e.g. "You're interested in...")
@@ -603,6 +617,29 @@ FOLLOW-UP RULE:
 * Keep the response concise (maximum 35 words unless detail_mode is active).
 """
 
+    # Build confirmed facts from conversation history
+    confirmed_facts = []
+    history_text_full = " ".join(h["content"].lower() for h in history if h["role"] == "user")
+
+    if any(kw in history_text_full for kw in ["manufactur", "automotive", "industrial"]):
+        confirmed_facts.append("Industry: Manufacturing/Automotive")
+    if any(kw in history_text_full for kw in ["education", "school", "university", "moodle", "lms"]):
+        confirmed_facts.append("Industry: Education")
+    if any(kw in history_text_full for kw in ["healthcare", "hospital", "clinic"]):
+        confirmed_facts.append("Industry: Healthcare")
+    if any(kw in history_text_full for kw in ["cctv", "camera", "existing camera"]):
+        confirmed_facts.append("Has existing CCTV infrastructure")
+    if any(kw in history_text_full for kw in ["sap", "erp", "crm", "salesforce", "oracle"]):
+        confirmed_facts.append("Uses enterprise software (SAP/ERP/CRM)")
+    if any(kw in history_text_full for kw in ["manual", "don't use", "no system", "nothing", "don't have"]):
+        confirmed_facts.append("No existing AI/automation system — low maturity prospect")
+    if any(kw in history_text_full for kw in ["computer vision", "ai", "machine learning", "automation"]):
+        confirmed_facts.append("Already uses some AI/automation")
+    if any(kw in history_text_full for kw in ["priority", "important", "yes it is", "that is a priority"]):
+        confirmed_facts.append("Confirmed interest/priority")
+
+    confirmed_str = "\n".join(f"- {f}" for f in confirmed_facts) if confirmed_facts else "Nothing confirmed yet"
+
     prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}
 
 Use ONLY the context below to answer. 
@@ -616,6 +653,9 @@ CURRENT SLOTS: {session['slots']}
 LEAD NAME: {session.get('lead', {}).get('name', 'Unknown')}
 LEAD COMPANY: {session.get('lead', {}).get('company', 'Unknown')}
 LEAD INDUSTRY: {session.get('lead', {}).get('industry', 'Unknown')}
+CONFIRMED FROM CONVERSATION:
+{confirmed_str}
+RULE: Never ask for information already in CONFIRMED FROM CONVERSATION.
 VALUE_PITCHED: {session.get('value_pitched', False)}
 POSITIVE_SIGNALS: {session.get('positive_signal_count', 0)}
 DISCOVERY COOLDOWN: {"ACTIVE" if session["discovery_count"] > 0 else "OFF"}
@@ -759,6 +799,23 @@ def is_user_answer(message: str) -> bool:
     return True
 
 
+# Global helper functions for the maybe handler
+def _build_history_str(hist: List[Dict[str, str]]) -> str:
+    res_str = ""
+    for turn in hist[-5:]:
+        res_str += f"{turn['role'].upper()}: {turn['content']}\n"
+    return res_str
+
+def _fast_groq_call(sys_prompt: str, max_tokens: int = 60) -> str:
+    completion = groq_client.chat.completions.create(
+        messages=[{"role": "user", "content": sys_prompt}],
+        model=GROQ_MODEL,
+        temperature=0.6,
+        max_tokens=max_tokens
+    )
+    return completion.choices[0].message.content.strip()
+
+
 def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     """Router: tries Tier 1 → State Machine → Tier 3 in order."""
     session = session_store.get(session_id)
@@ -818,6 +875,57 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             session["slots"]["meeting_format"] = "Online"
             session["state"] = "MEETING_SCHEDULING"
             session_store.save(session_id, session)
+
+    MAYBE_WORDS = {"maybe", "perhaps", "possibly", "might", "could be", "not sure", "unsure", "i think so"}
+    msg_cleaned = msg_lower.strip().rstrip("?.!,")
+    if msg_cleaned in MAYBE_WORDS and history and session["state"] == "ACTIVE_DISCOVERY":
+        last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+        last_bot = last_bot_entry["content"] if last_bot_entry else ""
+        history_str = _build_history_str(history)
+        
+        # Calculate confirmed facts locally in this scope
+        history_text_full = " ".join(h["content"].lower() for h in history if h["role"] == "user")
+        confirmed_facts = []
+        if any(kw in history_text_full for kw in ["manufactur", "automotive", "industrial"]):
+            confirmed_facts.append("Industry: Manufacturing/Automotive")
+        if any(kw in history_text_full for kw in ["education", "school", "university", "moodle", "lms"]):
+            confirmed_facts.append("Industry: Education")
+        if any(kw in history_text_full for kw in ["healthcare", "hospital", "clinic"]):
+            confirmed_facts.append("Industry: Healthcare")
+        if any(kw in history_text_full for kw in ["cctv", "camera", "existing camera"]):
+            confirmed_facts.append("Has existing CCTV infrastructure")
+        if any(kw in history_text_full for kw in ["sap", "erp", "crm", "salesforce", "oracle"]):
+            confirmed_facts.append("Uses enterprise software (SAP/ERP/CRM)")
+        if any(kw in history_text_full for kw in ["manual", "don't use", "no system", "nothing", "don't have"]):
+            confirmed_facts.append("No existing AI/automation system — low maturity prospect")
+        if any(kw in history_text_full for kw in ["computer vision", "ai", "machine learning", "automation"]):
+            confirmed_facts.append("Already uses some AI/automation")
+        if any(kw in history_text_full for kw in ["priority", "important", "yes it is", "that is a priority"]):
+            confirmed_facts.append("Confirmed interest/priority")
+        confirmed_str = "\n".join(f"- {f}" for f in confirmed_facts) if confirmed_facts else "Nothing yet"
+
+        prompt = f"""You are Alex, a senior solutions consultant at E16 AI.
+The prospect just said "maybe" or expressed uncertainty.
+
+LAST BOT MESSAGE: {last_bot}
+CONFIRMED FROM CONVERSATION: {confirmed_str}
+LEAD INDUSTRY: {session.get('lead', {}).get('industry', 'Unknown')}
+
+RECENT HISTORY:
+{history_str}
+
+INSTRUCTION:
+- Treat "maybe" as mild interest — do NOT restart discovery.
+- Acknowledge their uncertainty naturally: "That's fair..."  or "Totally understandable..."
+- Give ONE specific, concrete business outcome that addresses their hesitation.
+- End with a low-commitment ask: "Would it be worth a quick 15-minute look?"
+- Max 2 sentences, 30 words. Warm and natural.
+"""
+        res = _fast_groq_call(prompt, max_tokens=60)
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 3, "streamed": False}
 
     # 0. FAST-PATH: Tier 1 regex BEFORE expensive intent detection
     # Only when NOT in scheduling states (scheduling needs detect_intent for slot-aware goodbyes)
