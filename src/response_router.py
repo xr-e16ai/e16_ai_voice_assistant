@@ -47,7 +47,11 @@ class SessionStore:
                 "finalized": False,
                 "pitch_step": 0,
                 "positive_signal_count": 0,
-                "value_pitched": False
+                "value_pitched": False,
+                "company_pitch_delivered": False,
+                "industry_pitch_delivered": False,
+                "meeting_requested": False,
+                "use_case_discussed": False
             }
         return self.data[session_id]
 
@@ -316,6 +320,19 @@ RULES:
     # Default: ACTIVE_DISCOVERY
     lead = session.get("lead", {})
     company_name = lead.get("company", "") or "your organization"
+
+    # Build conversation memory string from flags
+    delivered = []
+    if session.get("company_pitch_delivered"):
+        delivered.append("Company overview and general value proposition — already said, do NOT repeat")
+    if session.get("industry_pitch_delivered"):
+        delivered.append(f"Industry-specific pitch for {lead.get('industry', 'their sector')} — already delivered, move forward")
+    if session.get("use_case_discussed"):
+        delivered.append("Specific E16 AI project / use case details — already covered, build on it not repeat it")
+    if session.get("meeting_requested"):
+        delivered.append("Demo or meeting suggestion — already made, do NOT ask again unless prospect agrees")
+    delivered_str = "\n".join(f"  - {d}" for d in delivered) if delivered else "  Nothing yet — this is early in the call."
+
     discovery_prompt = base_rules + f"""
 STATE: ACTIVE DISCOVERY (Enterprise B2B Sales Mode).
 
@@ -379,6 +396,10 @@ If CONFIRMED FROM CONVERSATION contains "No existing AI/automation system — lo
 - Frame it as: "You don't need to have anything in place — our system deploys standalone."
 - The goal is to remove fear of complexity, not showcase technical depth.
 - After one adoption-focused statement, ask: "Would seeing it in action for 15 minutes help you decide?"
+
+CONVERSATION MEMORY — ALREADY DELIVERED THIS CALL:
+{delivered_str}
+DO NOT repeat, re-explain, or re-introduce anything listed above. Build forward.
 
 STRICT RULES:
 - Do not assume a use case before knowing the prospect's industry. Never pitch manufacturing, quality inspection, safety compliance, XR training, anomaly detection, or any specific solution until the prospect's industry has been identified.
@@ -1174,6 +1195,19 @@ INSTRUCTION:
 
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
+
+        # Update conversation memory flags based on pitch progression
+        if not session.get("company_pitch_delivered"):
+            session["company_pitch_delivered"] = True
+        lead_industry = session.get("lead", {}).get("industry", "").strip()
+        if session.get("pitch_step", 0) >= 1 and lead_industry:
+            session["industry_pitch_delivered"] = True
+        if session.get("pitch_step", 0) >= 2:
+            session["use_case_discussed"] = True
+        response_lower = response.lower()
+        if session.get("pitch_step", 0) >= 3 or any(kw in response_lower for kw in ["demo", "15-minute", "15 minute", "quick call", "set one up", "schedule"]):
+            session["meeting_requested"] = True
+
         if session.get("pending_scheduling") and session["state"] == "ACTIVE_DISCOVERY":
             session["state"] = "MEETING_SCHEDULING"
             session["pending_scheduling"] = False
