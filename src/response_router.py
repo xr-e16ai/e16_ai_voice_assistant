@@ -381,6 +381,10 @@ If CONFIRMED FROM CONVERSATION contains "No existing AI/automation system — lo
 - After one adoption-focused statement, ask: "Would seeing it in action for 15 minutes help you decide?"
 
 STRICT RULES:
+- Do not assume a use case before knowing the prospect's industry. Never pitch manufacturing, quality inspection, safety compliance, XR training, anomaly detection, or any specific solution until the prospect's industry has been identified.
+- If the industry is unknown, speak about E16 AI capabilities at a high level (general value proposition: AI and XR solutions to automate workflows, improve operational efficiency, and reduce manual effort) and ask for the industry before selecting a specific use case.
+- If the prospect provides a weak interest signal such as "maybe", "to an extent", "somewhat", or "possibly", treat it as medium interest, not strong interest. Respond by building relevance and credibility rather than immediately pushing toward qualification or meetings.
+- Always tailor the solution pitch after industry identification.
 - If the prospect asks a question about the company, project, solution, use cases, implementation, benefits, or capabilities, answer the question completely before attempting to schedule a meeting.
 - Interest does not equal meeting acceptance. Do not move directly to scheduling a meeting unless the prospect explicitly agrees to a discussion, demo, or meeting.
 - When the prospect asks for more information, prioritize educating and building credibility rather than closing the conversation.
@@ -1081,23 +1085,32 @@ INSTRUCTION:
     # 8. POSITIVE SIGNAL DETECTION + PITCH_STEP ADVANCEMENT
     # Detect positive buying signals BEFORE calling Tier 3
     if session["state"] == "ACTIVE_DISCOVERY" and session.get("pitch_step", 0) > 0:
-        POSITIVE_SIGNALS = [
+        STRONG_INTEREST_SIGNALS = [
             "yes", "yeah", "yep", "absolutely", "definitely", "sure",
-            "priority", "interested", "relevant", "that sounds", "makes sense",
+            "priority", "relevant", "sounds good", "sounds great", "sounds interesting",
             "we use", "we have", "we do", "we already", "currently using",
             "tell me more", "how does", "can you show", "more info",
-            "sounds good", "sounds great", "sounds interesting",
-            "that could work", "worth exploring", "open to"
+            "worth exploring", "open to"
         ]
-        if any(signal in msg_lower for signal in POSITIVE_SIGNALS):
+        MEDIUM_INTEREST_SIGNALS = [
+            "maybe", "to an extent", "possibly", "somewhat", "perhaps", 
+            "might", "could be", "not sure", "unsure", "i think so"
+        ]
+        
+        # Determine signal strength
+        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+            # Strong interest adds a full signal count
             session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
-            logger.info(f"✅ Positive signal detected. Count: {session['positive_signal_count']}")
+            logger.info(f"✅ Strong positive signal detected. Count: {session['positive_signal_count']}")
+        elif any(signal in msg_lower for signal in MEDIUM_INTEREST_SIGNALS):
+            # Medium interest does not count as a strong signal; keeps count unchanged or increments less
+            logger.info("⚠️ Medium interest signal detected (no signal count increment)")
         
         # Mark value as pitched after first Tier 3 response at pitch_step >= 1
         if session.get("pitch_step", 0) >= 1:
             session["value_pitched"] = True
         
-        # If 2+ positive signals, jump to meeting suggestion
+        # Advance pitch_step based on strong signals
         if session.get("positive_signal_count", 0) >= 2:
             session["pitch_step"] = 3  # Jump to demo ask
             logger.info("🎯 2+ positive signals — advancing to meeting suggestion")
@@ -1128,17 +1141,7 @@ INSTRUCTION:
             industry_confirmed = bool(lead_industry) or any(kw in history_text for kw in INDUSTRY_KEYWORDS)
 
             if not industry_confirmed and not session.get("detail_mode"):
-                user_message_count = sum(1 for h in history if h["role"] == "user")
-                if user_message_count >= 2:
-                    context = "No industry confirmed yet. Ask the user what sector their company operates in. Only ask once."
-                else:
-                    try:
-                        k_val = 2 if session.get("pitch_step", 0) >= 1 else 4
-                        docs = vector_store.similarity_search(search_query, k=k_val)
-                        context = "\n".join(doc.page_content[:400] for doc in docs)
-                    except Exception as search_err:
-                        logger.error(f"⚠️ Vector search failed: {search_err}")
-                        context = "E16 AI specializes in AR, VR, Mixed Reality and Spatial AI solutions for enterprise and education."
+                context = "No industry confirmed yet. Do NOT discuss specific projects like quality inspection, safety compliance, or Eduverse. Pitch E16 AI at a high level (general value proposition: AI and XR solutions to automate workflows, improve operational efficiency, and reduce manual effort) and ask: 'Just so I can be relevant, what sector does your organization operate in?'"
             else:
                 if lead_industry:
                     search_query = f"{lead_industry} {message}"
