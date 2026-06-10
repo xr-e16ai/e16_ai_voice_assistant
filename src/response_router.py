@@ -387,6 +387,7 @@ RULES:
 - Give a ONE sentence summary of the most relevant capability discussed.
 - Suggest a 15-minute demo: "Would a quick 15-minute walkthrough make sense?"
 - Do NOT collect slots yet — only confirm intent. Slots are collected in MEETING_SCHEDULING.
+- CRITICAL: Do NOT ask if they prefer "online or in person". Do NOT ask for their email. Only ask if they are open to the demo.
 - Max 2 sentences.
 """
 
@@ -1178,7 +1179,7 @@ INSTRUCTION:
     confidence = intent_data.get("confidence", 0)
 
     if intent == "schedule_meeting" and confidence > 0.7:
-        if session["state"] != "MEETING_SCHEDULING" and session["state"] != "MEETING_BOOKED":
+        if session["state"] not in ["MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED"]:
             if session.get("pending_scheduling"):
                 logger.info("📅 Scheduling intent deferred — compound intent detected")
             else:
@@ -1351,7 +1352,11 @@ INSTRUCTION:
                 session["state"] = "MEETING_ASK"
                 logger.info("🚀 DISCOVERY → MEETING_ASK (2 positive signals)")
         elif state_now == "MEETING_ASK":
-            EXPLICIT_DEMO_SIGNALS = ["yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good", "let's do it", "go ahead", "why not"]
+            EXPLICIT_DEMO_SIGNALS = [
+                "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good", 
+                "let's do it", "go ahead", "why not", "schedule it", "book a meeting", 
+                "i'd be interested", "let's set something up"
+            ]
             last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
             last_bot = last_bot_entry["content"].lower() if last_bot_entry else ""
             bot_asked_for_meeting = any(kw in last_bot for kw in ["demo", "walkthrough", "15 minute", "meeting", "call", "schedule"])
