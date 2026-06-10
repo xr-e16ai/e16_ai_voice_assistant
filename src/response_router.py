@@ -56,6 +56,35 @@ class SessionStore:
 
 session_store = SessionStore()
 
+def transition_state(session: Dict[str, Any], event: str) -> None:
+    """Centralized state transition handling.
+    Updates session['state'] based on current state and event.
+    Logs the transition.
+    """
+    state_before = session.get("state", "INTRO")
+    state_after = state_before
+    # Define transitions
+    if event == "rejection":
+        state_after = "CLOSED"
+    elif event == "reset_to_discovery":
+        state_after = "DISCOVERY"
+    elif state_before == "INTRO" and event == "interest_confirmed":
+        state_after = "INDUSTRY_COLLECTION"
+    elif state_before == "INDUSTRY_COLLECTION" and event == "industry_provided":
+        state_after = "INDUSTRY_PITCH"
+    elif state_before == "INDUSTRY_PITCH" and event == "positive_response":
+        state_after = "DISCOVERY"
+    elif state_before == "DISCOVERY" and event == "qualified_lead":
+        state_after = "MEETING_ASK"
+    elif state_before == "MEETING_ASK" and event == "meeting_accepted":
+        state_after = "MEETING_SCHEDULING"
+    elif state_before == "MEETING_SCHEDULING" and event == "meeting_details_collected":
+        state_after = "MEETING_BOOKED"
+    # Fallback: retain current state
+    session["state"] = state_after
+    if state_before != state_after:
+        logger.info(f"STATE_CHANGE | from={state_before} | to={state_after} | reason={event}")
+
 INTENT_EXAMPLES = {
     "schedule_meeting": [
         "book a call", "schedule a demo", "can we connect", "let's discuss further",
@@ -1213,13 +1242,26 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     history = session["history"]
     msg_lower = message.lower().strip()
 
+    # Dynamic industry extraction from user message
+    if not session.get("lead", {}).get("industry", "").strip():
+        message_clean = msg_lower.strip()
+        if "manufactur" in message_clean or "industrial" in message_clean or "factory" in message_clean or "production line" in message_clean:
+            session["lead"]["industry"] = "Manufacturing"
+            logger.info("🏭 Dynamically detected industry: Manufacturing")
+        elif any(w in message_clean for w in ["education", "school", "university", "college", "learning", "student", "teacher", "academic"]):
+            session["lead"]["industry"] = "Education"
+            logger.info("🎓 Dynamically detected industry: Education")
+        elif any(w in message_clean for w in ["healthcare", "hospital", "medical", "clinic", "doctor", "nurse"]):
+            session["lead"]["industry"] = "Healthcare"
+            logger.info("🏥 Dynamically detected industry: Healthcare")
+
     # Calculate global intent early to enforce priorities
     global_intent = get_global_intent(message, history, session["state"])
     logger.info(f"🎯 Global Intent Classified: {global_intent}")
 
     # Immediate rejection exit across ALL states (Priority 1)
     if global_intent == "REJECTION":
-        session["state"] = "CLOSED"
+        transition_state(session, "rejection")
         session["finalized"] = True
         wrong_number_keywords = ["wrong number", "wrong person", "not me", "wrong phone"]
         if any(wk in msg_lower for wk in wrong_number_keywords):
@@ -1233,11 +1275,10 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     # Immediate meeting transition across ALL states (Priority 2)
     if global_intent == "MEETING_REQUEST":
-        if session["state"] not in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
-            session["state"] = "MEETING_SCHEDULING"
-            session["pending_scheduling"] = False
-            logger.info("🚀 MEETING_REQUEST -> Transitioning state to MEETING_SCHEDULING")
-
+        # Use transition_state to enforce proper flow
+        transition_state(session, "meeting_accepted")
+        session["pending_scheduling"] = False
+        logger.info("🚀 MEETING_REQUEST -> Transitioning state to MEETING_SCHEDULING via transition_state")
     is_question = (global_intent in ("QUESTION", "REQUEST_MORE_INFO"))
     is_discussion = (global_intent == "FOLLOW_UP_DISCUSSION")
 
@@ -1245,7 +1286,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     if is_discussion:
         state_before = session["state"]
         if state_before in ["MEETING_SCHEDULING", "MEETING_ASK"]:
-            session["state"] = "DISCOVERY"
+            transition_state(session, "reset_to_discovery")
             session["pending_scheduling"] = False
             session["positive_signal_count"] = 0
             logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | Downgrading state from {state_before} to DISCOVERY")
@@ -1258,16 +1299,14 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     if session["state"] in ["MEETING_BOOKED", "CLOSED"] and any(kw in msg_lower for kw in INFORMATIONAL_KEYWORDS):
         logger.info("🆕 Informational query detected after booking — resetting to DISCOVERY")
-        session["state"] = "DISCOVERY"
+        transition_state(session, "rejection")  # reset to DISCOVERY after booking
         session["finalized"] = False
-
     # 2. NEW TOPIC DETECTION (REOPEN)
     if session["state"] == "CLOSED":
         if any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
             logger.info("🆕 New topic detected — reopening session")
-            session["state"] = "DISCOVERY"
-            session["finalized"] = False
-    elif any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
+            transition_state(session, "rejection")  # reopen to DISCOVERY
+            session["finalized"] = False    elif any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
         # Reset depth on topic switch even mid-conversation
         session["detail_depth"] = 0
 
@@ -1292,20 +1331,18 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         if action == "ask_industry":
             # Transition: INTRO → INDUSTRY_PITCH
             if session["state"] == "INTRO":
-                session["state"] = "INDUSTRY_PITCH"
-                logger.info("🚀 INTRO → INDUSTRY_PITCH (affirmative)")
-            session_store.save(session_id, session)
+                transition_state(session, "interest_confirmed")
+                logger.info("🚀 INTRO → INDUSTRY_PITCH (affirmative via transition_state)")            session_store.save(session_id, session)
             # Fall through to Tier 3 — system prompt now controls the pitch
         elif action == "scheduling":
             if session["state"] == "MEETING_ASK":
-                session["state"] = "MEETING_SCHEDULING"
-                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (affirmative)")
+                transition_state(session, "meeting_accepted")
+                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (affirmative via transition_state)")
             else:
-                session["state"] = "MEETING_SCHEDULING"
-            session_store.save(session_id, session)
-        elif action == "set_online":
+                transition_state(session, "meeting_accepted")
+            session_store.save(session_id, session)        elif action == "set_online":
             session["slots"]["meeting_format"] = "Online"
-            session["state"] = "MEETING_SCHEDULING"
+            transition_state(session, "meeting_accepted")
             session_store.save(session_id, session)
 
     MAYBE_WORDS = {"maybe", "perhaps", "possibly", "might", "could be", "not sure", "unsure", "i think so"}
@@ -1367,7 +1404,7 @@ INSTRUCTION:
             # Handle rejection sentinels
             if early_regex_hit in ("WRONG_NUMBER_END", "NOT_INTERESTED_END"):
                 response_text = "I'm sorry for the inconvenience. I will end the call now. Have a great day."
-                session["state"] = "CLOSED"
+                transition_state(session, "rejection")
                 session["finalized"] = True
                 history.append({"role": "user", "content": message})
                 history.append({"role": "agent", "content": response_text})
@@ -1376,7 +1413,7 @@ INSTRUCTION:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": early_regex_hit})
             if session.get("pending_scheduling"):
-                session["state"] = "MEETING_SCHEDULING"
+                transition_state(session, "meeting_accepted")
                 session["pending_scheduling"] = False
                 session_store.save(session_id, session)
             return {"response": early_regex_hit, "tier": 1, "streamed": False}
@@ -1392,7 +1429,7 @@ INSTRUCTION:
                 logger.info("📅 Scheduling intent deferred — compound intent detected")
             else:
                 logger.info("📅 Scheduling intent detected — switching state")
-                session["state"] = "MEETING_SCHEDULING"
+                transition_state(session, "meeting_accepted")
 
     # 2. DETERMINISTIC SLOT EXTRACTION (Only during scheduling)
     if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or session.get("pending_scheduling"):
@@ -1404,11 +1441,11 @@ INSTRUCTION:
         PIVOT_PHRASES = ["explain", "projects", "tell me", "know more", "first", "before", "atleast", "show me", "what have you", "previous work"]
         if any(phrase in msg_lower for phrase in PIVOT_PHRASES) and session["state"] == "MEETING_SCHEDULING":
             logger.info("🔍 Explicit discovery pivot detected")
-            session["state"] = "DISCOVERY"
+            transition_state(session, "reset_to_discovery")
             session["pending_scheduling"] = True
 
         if intent == "goodbye":
-            session["state"] = "CLOSED"
+            transition_state(session, "rejection")
             session["finalized"] = True
             if session["slots"].get("name") and session["slots"].get("email"):
                 res = "You're very welcome! Looking forward to our meeting. Have a wonderful day!"
@@ -1432,7 +1469,7 @@ INSTRUCTION:
             if regex_hit == "WRONG_NUMBER_END" or regex_hit == "NOT_INTERESTED_END":
                 # End the call politely
                 response_text = "I’m sorry for the inconvenience. I will end the call now. Have a great day."
-                session["state"] = "CLOSED"
+                transition_state(session, "rejection")
                 session["finalized"] = True
                 history.append({"role": "user", "content": message})
                 history.append({"role": "agent", "content": response_text})
@@ -1441,7 +1478,7 @@ INSTRUCTION:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": regex_hit})
             if session.get("pending_scheduling"):
-                session["state"] = "MEETING_SCHEDULING"
+                transition_state(session, "meeting_accepted")
                 session["pending_scheduling"] = False
                 session_store.save(session_id, session)
             return {"response": regex_hit, "tier": 1, "streamed": False}
@@ -1457,7 +1494,7 @@ INSTRUCTION:
             res = "For a full walkthrough of what we've done, a quick demo would be the best way — want me to set one up?"
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
-            session["state"] = "MEETING_SCHEDULING"
+            transition_state(session, "meeting_accepted")
             session_store.save(session_id, session)
             return {"response": res, "tier": 1, "streamed": False}
         # Otherwise fall through to Tier 3 with enriched system prompt (handled in get_groq_response_with_state)
@@ -1488,7 +1525,7 @@ INSTRUCTION:
         else:
             # Generic message — safe to transition immediately
             logger.info("🎯 Discovery threshold reached — transitioning to meeting now")
-            session["state"] = "MEETING_SCHEDULING"
+            transition_state(session, "meeting_accepted")
             res = "Based on what you've shared, I think a quick demo would be the best next step — can I get your name to set one up?"
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
@@ -1511,7 +1548,7 @@ INSTRUCTION:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": direct_hit})
             if session.get("pending_scheduling") and session["state"] == "DISCOVERY":
-                session["state"] = "MEETING_SCHEDULING"
+                transition_state(session, "meeting_accepted")
                 session["pending_scheduling"] = False
                 session_store.save(session_id, session)
             return {"response": direct_hit, "tier": 2, "streamed": False}
@@ -1539,7 +1576,7 @@ INSTRUCTION:
     elif is_discussion:
         state_before = session["state"]
         if state_before in ["MEETING_SCHEDULING", "MEETING_ASK"]:
-            session["state"] = "DISCOVERY"
+            transition_state(session, "reset_to_discovery")
             session["pending_scheduling"] = False
             session["positive_signal_count"] = 0
             logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | Downgrading state from {state_before} to DISCOVERY")
@@ -1558,15 +1595,15 @@ INSTRUCTION:
 
         if state_now == "INTRO":
             if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-                session["state"] = "INDUSTRY_PITCH"
+                transition_state(session, "industry_provided")
                 logger.info("🚀 INTRO → INDUSTRY_PITCH")
         elif state_now == "INDUSTRY_PITCH":
             if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-                session["state"] = "DISCOVERY"
+                transition_state(session, "positive_response")
                 logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
         elif state_now == "DISCOVERY":
             if signals >= 2:
-                session["state"] = "MEETING_ASK"
+                transition_state(session, "qualified_lead")
                 logger.info("🚀 DISCOVERY → MEETING_ASK (2 positive signals)")
         elif state_now == "MEETING_ASK":
             EXPLICIT_DEMO_SIGNALS = [
@@ -1580,13 +1617,13 @@ INSTRUCTION:
             is_short_yes = len(message.split()) <= 4 and any(s in msg_lower for s in EXPLICIT_DEMO_SIGNALS)
             
             if bot_asked_for_meeting and is_short_yes:
-                session["state"] = "MEETING_SCHEDULING"
+                transition_state(session, "meeting_accepted")
                 logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (confirmed demo intent)")
             elif not bot_asked_for_meeting:
                 # Bot hasn't asked for demo yet — stay in MEETING_ASK, let system prompt handle it
                 logger.info("⚠️ MEETING_ASK state but bot hasn't asked for demo yet — staying")
             elif intent == "not_interested" or "no" in msg_lower.split():
-                session["state"] = "CLOSED"
+                transition_state(session, "rejection")
                 logger.info("🔒 MEETING_ASK → CLOSED (rejected)")
 
     session_store.save(session_id, session)
@@ -1608,7 +1645,7 @@ INSTRUCTION:
                 "enterprise", "industrial"
             ]
             lead_industry = session.get("lead", {}).get("industry", "").strip()
-            history_text = " ".join(h["content"].lower() for h in history if h["role"] == "user")
+            history_text = " ".join(h["content"].lower() for h in history if h["role"] == "user") + " " + message.lower()
             industry_confirmed = bool(lead_industry) or any(kw in history_text for kw in INDUSTRY_KEYWORDS)
 
             if not industry_confirmed and not session.get("detail_mode"):
@@ -1635,7 +1672,7 @@ INSTRUCTION:
                 fmt = slots.get("meeting_format", "Online")
                 email = slots.get("email")
                 res = f"Perfect! We'll send a {fmt.lower()} meeting invite to {email} shortly. Our team will confirm the time. Have a great day!"
-                session["state"] = "CLOSED"
+                transition_state(session, "rejection")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
             session_store.save(session_id, session)
@@ -1660,7 +1697,7 @@ INSTRUCTION:
             session["meeting_requested"] = True
 
         if session.get("pending_scheduling") and session["state"] == "DISCOVERY":
-            session["state"] = "MEETING_SCHEDULING"
+            transition_state(session, "meeting_accepted")
             session["pending_scheduling"] = False
             
         session_store.save(session_id, session)
