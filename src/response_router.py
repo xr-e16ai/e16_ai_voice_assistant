@@ -1306,7 +1306,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         if any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
             logger.info("🆕 New topic detected — reopening session")
             transition_state(session, "rejection")  # reopen to DISCOVERY
-            session["finalized"] = False    elif any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
+            session["finalized"] = False
         # Reset depth on topic switch even mid-conversation
         session["detail_depth"] = 0
 
