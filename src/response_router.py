@@ -330,15 +330,22 @@ RULES: Max 2 sentences. Do NOT pitch any specific product or project yet. Do NOT
         industry = lead.get("industry", "").strip()
         return base_rules + f"""
 STATE: INDUSTRY_PITCH.
-GOAL: Deliver a concise, industry-relevant value proposition using retrieved context.
+GOAL: Deliver a concise, industry-relevant value proposition based on E16 AI's actual solutions.
 {f'LEAD INDUSTRY: {industry}' if industry else 'LEAD INDUSTRY: Unknown — first ask what sector they operate in before pitching anything specific.'}
+
+INDUSTRY MAPPING (Select ONE relevant solution below to pitch):
+- Manufacturing: Quality Anomaly Detection OR PPE Compliance Monitoring
+- Education: XR Learning Simulations OR Virtual Labs OR Immersive Training OR AI-Assisted Content Creation
+- Healthcare: Medical Training Simulations OR Compliance Training
+
 RULES:
 - If industry is unknown, ask: "Just so I can be relevant — what sector does your organization operate in?"
-- If industry is known, mention ONE specific E16 AI project or capability most relevant to that sector.
+- If industry is known, select ONE specific E16 AI solution from the INDUSTRY MAPPING above that is most relevant.
+- Generate the pitch around that specific solution and state its qualitative business outcome.
+- CRITICAL: Do not use generic phrases like "improve efficiency", "reduce manual effort", or "streamline workflows" unless tied directly to the specific solution chosen.
 - When acknowledging their industry, sound natural (e.g. "Got it — [industry] is a great fit for what we do.") instead of robotic ("Now that we've established you're in the education sector...").
-- State a qualitative business outcome (no invented stats).
-- End with ONE light discovery question such as: "Is [challenge area] something you currently deal with?"
-- Max 3 sentences. No lists.
+- End with ONE light discovery question related to the chosen solution (e.g., "Is improving practical learning experiences a priority for your institution?").
+- Max 3 sentences. No lists. No invented stats.
 """
 
     # ── DISCOVERY ─────────────────────────────────────────────────────────────
