@@ -587,20 +587,21 @@ def detect_follow_up_discussion(message: str, history: List[Dict]) -> bool:
     msg_lower = message.lower().strip()
     
     last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
-    if not last_bot_entry or len(last_bot_entry["content"].split()) < 15:
+    if not last_bot_entry or len(last_bot_entry["content"].split()) < 10:
         return False
 
     ENGAGEMENT_PATTERNS = [
         r"\bthat makes sense\b",
         r"\bthat sounds useful\b",
         r"\bthat could help\b",
-        r"\bcan see that working\b",
+        r"\bi can see that working\b",
+        r"\bit would help teachers\b",
         r"\bit would help\b",
-        r"\bit can make it easier\b",
-        r"\bit makes it easier\b",
         r"\bthat seems valuable\b",
         r"\binteresting\b",
-        r"\bgood to know\b"
+        r"\bgood to know\b",
+        r"\bit can make it easier\b",
+        r"\bit makes it easier\b"
     ]
     for pattern in ENGAGEMENT_PATTERNS:
         if re.search(pattern, msg_lower):
@@ -1078,6 +1079,128 @@ def _fast_groq_call(sys_prompt: str, max_tokens: int = 60) -> str:
     return completion.choices[0].message.content.strip()
 
 
+def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -> str:
+    msg_lower = message.lower().strip()
+    
+    # 1. REJECTION
+    rejection_patterns = [
+        r"\bnot interested\b",
+        r"\bnot\s+interested\b",
+        r"\bdon't call me\b",
+        r"\bdont call me\b",
+        r"\bremove me\b",
+        r"\bstop calling\b",
+        r"\bstop contacting\b",
+        r"\bno\b.*\bthank(s| you)\b",
+        r"\bno thank you\b",
+        r"\bno thanks\b",
+        r"\bnot (really )?interested\b",
+        r"\bi('m| am) not interested\b",
+        r"\bwe('re| are) not interested\b",
+        r"\bnot the right time\b",
+        r"\bnot a good time\b",
+        r"\bplease don't call\b",
+        r"\bdo not call\b",
+        r"\bwrong number\b",
+        r"\bwrong person\b",
+        r"\bnot me\b",
+        r"\byou have the wrong number\b",
+        r"\bplease hang up\b",
+        r"\bplease end call\b",
+        r"\bend the call\b",
+        r"\bend call\b",
+        r"\bhang up\b",
+        r"^\s*no\.?\s*$",
+        r"^\s*nope\.?\s*$",
+        r"^\s*nah\.?\s*$",
+        r"^\s*not really\.?\s*$"
+    ]
+    for pattern in rejection_patterns:
+        if re.search(pattern, msg_lower):
+            return "REJECTION"
+
+    # 2. MEETING_REQUEST
+    meeting_request_patterns = [
+        r"\bbook (a |the )?(call|meeting|demo)\b",
+        r"\bschedule (a |the )?(call|meeting|demo)\b",
+        r"\bsetup (a |the )?(call|meeting|demo)\b",
+        r"\bwant (a |the )?demo\b",
+        r"\bwould love (a |the )?demo\b",
+        r"\blet's schedule\b",
+        r"\blet's set up a (call|meeting|demo)\b",
+        r"\bwhen can we (connect|talk|meet)\b",
+        r"\bcan we connect\b",
+        r"\bcan we talk next week\b",
+        r"\bhow about next week\b",
+        r"\bdoes tuesday work\b",
+        r"\bat \d+\s*(am|pm) tomorrow\b",
+        r"\bconnect to a specialist\b",
+        r"\bspeak to a specialist\b"
+    ]
+    explicit_request = False
+    for pattern in meeting_request_patterns:
+        if re.search(pattern, msg_lower):
+            explicit_request = True
+            break
+            
+    if state == "MEETING_ASK":
+        EXPLICIT_DEMO_SIGNALS = {
+            "yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "why not", "sounds good", 
+            "let's do it", "go ahead", "why not", "schedule it", "book a meeting", 
+            "i'd be interested", "let's set something up"
+        }
+        msg_words_clean = set(re.sub(r'[^\w\s]', '', msg_lower).split())
+        if msg_words_clean.intersection(EXPLICIT_DEMO_SIGNALS) and len(msg_words_clean) <= 4:
+            explicit_request = True
+
+    if explicit_request:
+        return "MEETING_REQUEST"
+
+    # 3. QUESTION
+    if "?" in message or detect_question_intent(message):
+        return "QUESTION"
+
+    # 4. REQUEST_MORE_INFO
+    more_info_patterns = [
+        r"\btell me more\b",
+        r"\bi want to know more\b",
+        r"\bi wanna know more\b",
+        r"\bexplain that\b",
+        r"\bcan you explain\b",
+        r"\bunderstand more\b",
+        r"\bmore information first\b",
+        r"\bshow me\b",
+        r"\bgive me\b",
+        r"\bwhat have you\b"
+    ]
+    for pattern in more_info_patterns:
+        if re.search(pattern, msg_lower):
+            return "REQUEST_MORE_INFO"
+
+    # 5. FOLLOW_UP_DISCUSSION
+    if detect_follow_up_discussion(message, history):
+        return "FOLLOW_UP_DISCUSSION"
+
+    # 6. DISCOVERY_RESPONSE
+    if detect_discovery_response(message):
+        return "DISCOVERY_RESPONSE"
+
+    try:
+        sem_intent_data = intent_classifier.detect(message)
+        sem_intent = sem_intent_data.get("intent")
+        sem_conf = sem_intent_data.get("confidence", 0)
+        if sem_intent == "schedule_meeting" and sem_conf > 0.8:
+            short_affirmative = msg_lower in {"yes", "yeah", "yep", "sure", "ok", "okay", "y"}
+            if not short_affirmative or state == "MEETING_ASK":
+                return "MEETING_REQUEST"
+        elif sem_intent == "goodbye" and sem_conf > 0.85:
+            return "REJECTION"
+    except Exception as sem_err:
+        logger.error(f"Semantic fallback error: {sem_err}")
+
+    return "GENERAL_MESSAGE"
+
+
 def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     """Router: tries Tier 1 → State Machine → Tier 3 in order."""
     session = session_store.get(session_id)
@@ -1089,6 +1212,43 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     )
     history = session["history"]
     msg_lower = message.lower().strip()
+
+    # Calculate global intent early to enforce priorities
+    global_intent = get_global_intent(message, history, session["state"])
+    logger.info(f"🎯 Global Intent Classified: {global_intent}")
+
+    # Immediate rejection exit across ALL states (Priority 1)
+    if global_intent == "REJECTION":
+        session["state"] = "CLOSED"
+        session["finalized"] = True
+        wrong_number_keywords = ["wrong number", "wrong person", "not me", "wrong phone"]
+        if any(wk in msg_lower for wk in wrong_number_keywords):
+            res = "I'm sorry for the inconvenience. I will end the call now. Have a great day."
+        else:
+            res = "I'm sorry to bother you. Have a great day!"
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 1, "streamed": False}
+
+    # Immediate meeting transition across ALL states (Priority 2)
+    if global_intent == "MEETING_REQUEST":
+        if session["state"] not in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+            session["state"] = "MEETING_SCHEDULING"
+            session["pending_scheduling"] = False
+            logger.info("🚀 MEETING_REQUEST -> Transitioning state to MEETING_SCHEDULING")
+
+    is_question = (global_intent in ("QUESTION", "REQUEST_MORE_INFO"))
+    is_discussion = (global_intent == "FOLLOW_UP_DISCUSSION")
+
+    # Early state downgrade for FOLLOW_UP_DISCUSSION
+    if is_discussion:
+        state_before = session["state"]
+        if state_before in ["MEETING_SCHEDULING", "MEETING_ASK"]:
+            session["state"] = "DISCOVERY"
+            session["pending_scheduling"] = False
+            session["positive_signal_count"] = 0
+            logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | Downgrading state from {state_before} to DISCOVERY")
 
     INFORMATIONAL_KEYWORDS = [
         "explain", "tell me", "what is", "how does", "describe",
@@ -1356,8 +1516,7 @@ INSTRUCTION:
                 session_store.save(session_id, session)
             return {"response": direct_hit, "tier": 2, "streamed": False}
 
-    is_question = detect_question_intent(message)
-    is_discussion = detect_follow_up_discussion(message, history)
+    # is_question and is_discussion are set early at the start of get_response using get_global_intent
 
     # 8. POSITIVE SIGNAL DETECTION → STATE TRANSITIONS
     # State machine is the ONLY source of truth.
