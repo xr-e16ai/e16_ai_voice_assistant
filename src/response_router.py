@@ -537,8 +537,34 @@ def try_direct_retrieval(message: str, vector_store, session: Dict[str, Any]) ->
     return None
 
 # States where the user is actively in the sales flow
-ACTIVE_SALES_STATES = {"INTRO", "INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"}
+ACTIVE_SALES_STATES = {"INTRO", "INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK", "MEETING_SCHEDULING"}
 
+def detect_question_intent(message: str) -> bool:
+    """Returns True if the user asks a question, requests more info, or interrupts."""
+    msg_lower = message.lower().strip()
+    
+    if "?" in message:
+        return True
+        
+    QUESTION_PATTERNS = [
+        r"\btell me more\b",
+        r"\bcan you explain\b",
+        r"\bhow does that work\b",
+        r"\bwhat exactly\b",
+        r"\bwhat projects\b",
+        r"\bbefore scheduling\b",
+        r"\bunderstand more\b",
+        r"\bshow me\b",
+        r"\bgive me\b",
+        r"\bwhat have you\b",
+        r"\bwhat are\b",
+        r"\bwhat is\b"
+    ]
+    
+    for pattern in QUESTION_PATTERNS:
+        if re.search(pattern, msg_lower):
+            return True
+    return False
 
 def detect_discovery_response(message: str) -> bool:
     """Returns True when the user is sharing info about their process/setup/priorities.
@@ -704,7 +730,7 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
 
     return current_slots
 
-def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any]) -> str:
+def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False) -> str:
     """Tier 3: Generate response using Groq + Llama with state machine context."""
     history = session["history"]
     is_summary_request = any(word in message.lower() for word in ["summarize", "summarise", "summary"])
@@ -731,6 +757,23 @@ Focus on dense, accurate technical terms. Pick only the single most relevant pro
     length_rule = "LENGTH RULE: Answer DIRECTLY first. 1-2 punchy sentences. Max 1 follow-up question."
     strict_length = "STRICT LENGTH: Maximum 2 sentences. Hard stop at 35 words. Never repeat a question already asked in history."
     max_t = 70
+
+    question_instruction = ""
+    if is_question:
+        state_for_prompt = session.get("state")
+        scheduling_append = ""
+        if state_for_prompt == "MEETING_SCHEDULING":
+            scheduling_append = "\nAfter answering, naturally guide them back to scheduling. e.g. 'Once you're comfortable with the overview, we can continue scheduling that short discussion. Would you like to proceed?'"
+            
+        question_instruction = f"""
+QUESTION MODE:
+The user interrupted to ask a question or request more info.
+INSTRUCTION:
+1. Answer the question directly and helpfully using the context.
+2. Do NOT immediately ask for a meeting (unless state is MEETING_SCHEDULING, see below).
+3. Do NOT repeat the company introduction.
+4. Do NOT restart the pitch.{scheduling_append}
+"""
 
     if is_detail:
         length_rule = "LENGTH RULE: Give ONE specific technical detail about the most relevant project. Then offer to send more information over email."
@@ -804,7 +847,7 @@ Do NOT give a generic educational explanation. Do NOT restart the pitch. Do NOT 
 Max 3 sentences.
 """
 
-    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}
+    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}{question_instruction}
 
 Use ONLY the context below to answer.
 Context: {context}
@@ -1255,8 +1298,10 @@ INSTRUCTION:
                 session_store.save(session_id, session)
             return {"response": direct_hit, "tier": 2, "streamed": False}
 
+    is_question = detect_question_intent(message)
+
     # 8. POSITIVE SIGNAL DETECTION → STATE TRANSITIONS
-    # State machine is the ONLY source of truth. pitch_step is not used.
+    # State machine is the ONLY source of truth.
     STRONG_INTEREST_SIGNALS = [
         "yes", "yeah", "yep", "absolutely", "definitely", "sure",
         "priority", "relevant", "sounds good", "sounds great", "sounds interesting",
@@ -1269,37 +1314,40 @@ INSTRUCTION:
         "might", "could be", "not sure", "unsure", "i think so"
     ]
 
-    if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-        session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
-        logger.info(f"✅ Strong positive signal. Count: {session['positive_signal_count']}")
-    elif any(signal in msg_lower for signal in MEDIUM_INTEREST_SIGNALS):
-        logger.info("⚠️ Medium interest signal — no state change")
+    if is_question:
+        # State Safety Rule: Questions never change stage
+        state_before = session["state"]
+        logger.info(f"❓ QUESTION DETECTED | state_before = {state_before} | intent = QUESTION | state_after = {state_before}")
+    else:
+        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+            session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
+            logger.info(f"✅ Strong positive signal. Count: {session['positive_signal_count']}")
+        elif any(signal in msg_lower for signal in MEDIUM_INTEREST_SIGNALS):
+            logger.info("⚠️ Medium interest signal — no state change")
 
-    # Deterministic state transitions driven purely by current state
-    state_now = session["state"]
-    signals = session.get("positive_signal_count", 0)
+        # Deterministic state transitions driven purely by current state
+        state_now = session["state"]
+        signals = session.get("positive_signal_count", 0)
 
-    if state_now == "INTRO":
-        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-            session["state"] = "INDUSTRY_PITCH"
-            logger.info("🚀 INTRO → INDUSTRY_PITCH")
-    elif state_now == "INDUSTRY_PITCH":
-        # After industry pitch is delivered, move to DISCOVERY on any non-question response
-        # (Questions are answered but state is preserved — handled by LLM instruction)
-        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-            session["state"] = "DISCOVERY"
-            logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
-    elif state_now == "DISCOVERY":
-        if signals >= 2:
-            session["state"] = "MEETING_ASK"
-            logger.info("🚀 DISCOVERY → MEETING_ASK (2 positive signals)")
-    elif state_now == "MEETING_ASK":
-        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-            session["state"] = "MEETING_SCHEDULING"
-            logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING")
-        elif intent == "not_interested" or "no" in msg_lower.split():
-            session["state"] = "CLOSED"
-            logger.info("🔒 MEETING_ASK → CLOSED (rejected)")
+        if state_now == "INTRO":
+            if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+                session["state"] = "INDUSTRY_PITCH"
+                logger.info("🚀 INTRO → INDUSTRY_PITCH")
+        elif state_now == "INDUSTRY_PITCH":
+            if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+                session["state"] = "DISCOVERY"
+                logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
+        elif state_now == "DISCOVERY":
+            if signals >= 2:
+                session["state"] = "MEETING_ASK"
+                logger.info("🚀 DISCOVERY → MEETING_ASK (2 positive signals)")
+        elif state_now == "MEETING_ASK":
+            if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+                session["state"] = "MEETING_SCHEDULING"
+                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING")
+            elif intent == "not_interested" or "no" in msg_lower.split():
+                session["state"] = "CLOSED"
+                logger.info("🔒 MEETING_ASK → CLOSED (rejected)")
 
     session_store.save(session_id, session)
 
@@ -1337,7 +1385,7 @@ INSTRUCTION:
                     logger.error(f"⚠️ Vector search failed: {search_err}")
                     context = "E16 AI specializes in AR, VR, Mixed Reality and Spatial AI solutions for enterprise and education."
         
-        if session["state"] == "MEETING_SCHEDULING":
+        if session["state"] == "MEETING_SCHEDULING" and not is_question:
             slots = session["slots"]
             if not slots.get("meeting_format"):
                 res = "Would an online meeting work for you, or would you prefer to meet in person?"
@@ -1354,7 +1402,7 @@ INSTRUCTION:
             return {"response": res, "tier": 1, "streamed": False}
 
         # Inject state into LLM call
-        response = get_groq_response_with_state(message, context, session)
+        response = get_groq_response_with_state(message, context, session, is_question=is_question)
 
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
