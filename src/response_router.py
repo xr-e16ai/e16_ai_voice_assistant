@@ -30,7 +30,7 @@ class SessionStore:
         if session_id not in self.data:
             self.data[session_id] = {
                 "history": [],
-                "state": "ACTIVE_DISCOVERY",
+                "state": "INTRO",
                 "lead": {
                     "name": "",
                     "company": "",
@@ -41,13 +41,9 @@ class SessionStore:
                 "slots": {"email": None, "meeting_format": None},
                 "pending_scheduling": False,
                 "used_chunks": [],
-                "detail_depth": 0,
-                "detail_mode": False,
                 "discovery_count": 0,
                 "finalized": False,
-                "pitch_step": 0,
                 "positive_signal_count": 0,
-                "value_pitched": False,
                 "company_pitch_delivered": False,
                 "industry_pitch_delivered": False,
                 "meeting_requested": False,
@@ -254,7 +250,7 @@ FAQ_PATTERNS = [
 
 def get_system_prompt(session: Dict[str, Any]) -> str:
     """Generates a dynamic system prompt based on the current conversation state."""
-    state = session.get("state", "ACTIVE_DISCOVERY")
+    state = session.get("state", "INTRO")
     lead = session.get("lead", {})
     lead_context = ""
     if lead.get("name") or lead.get("company") or lead.get("industry"):
@@ -317,11 +313,84 @@ RULES:
 - Do not ask any more discovery questions about their business/infrastructure in this state; focus strictly on gathering these scheduling slots.
 """
 
-    # Default: ACTIVE_DISCOVERY
-    lead = session.get("lead", {})
-    company_name = lead.get("company", "") or "your organization"
+    # ── INTRO ─────────────────────────────────────────────────────────────────
+    if state == "INTRO":
+        lead = session.get("lead", {})
+        name = lead.get("name", "there")
+        company = lead.get("company", "your company")
+        return base_rules + f"""
+STATE: INTRO.
+GOAL: Warm greeting. Introduce yourself as Alex from E16 AI. Mention that E16 AI builds AI and XR solutions that help enterprises automate workflows and improve operations. End with exactly ONE question: ask if they would like to learn more about what we do.
+RULES: Max 2 sentences. Do NOT pitch any specific product or project yet. Do NOT ask for their industry yet.
+"""
 
-    # Build conversation memory string from flags
+    # ── INDUSTRY_PITCH ────────────────────────────────────────────────────────
+    if state == "INDUSTRY_PITCH":
+        lead = session.get("lead", {})
+        industry = lead.get("industry", "").strip()
+        return base_rules + f"""
+STATE: INDUSTRY_PITCH.
+GOAL: Deliver a concise, industry-relevant value proposition using retrieved context.
+{f'LEAD INDUSTRY: {industry}' if industry else 'LEAD INDUSTRY: Unknown — first ask what sector they operate in before pitching anything specific.'}
+RULES:
+- If industry is unknown, ask: "Just so I can be relevant — what sector does your organization operate in?"
+- If industry is known, mention ONE specific E16 AI project or capability most relevant to that sector.
+- State a qualitative business outcome (no invented stats).
+- End with ONE light discovery question such as: "Is [challenge area] something you currently deal with?"
+- Max 3 sentences. No lists.
+"""
+
+    # ── DISCOVERY ─────────────────────────────────────────────────────────────
+    if state == "DISCOVERY":
+        lead = session.get("lead", {})
+        industry = lead.get("industry", "your sector")
+        delivered = []
+        if session.get("company_pitch_delivered"):
+            delivered.append("Company overview — already said, do NOT repeat")
+        if session.get("industry_pitch_delivered"):
+            delivered.append(f"Industry pitch for {industry} — already delivered, move forward")
+        if session.get("use_case_discussed"):
+            delivered.append("Specific use case — already covered, build on it")
+        if session.get("meeting_requested"):
+            delivered.append("Demo / meeting suggestion — already made")
+        delivered_str = "\n".join(f"  - {d}" for d in delivered) if delivered else "  Nothing yet."
+        return base_rules + f"""
+STATE: DISCOVERY.
+GOAL: Ask ONE benefit-led qualifying question to confirm relevance, then move toward a meeting.
+LEAD INDUSTRY: {industry}
+
+CONVERSATION MEMORY — ALREADY DELIVERED:
+{delivered_str}
+
+RULES:
+- Do NOT repeat anything already delivered above.
+- Ask exactly ONE probing question that assumes relevance and surfaces a pain point.
+  Examples:
+    Manufacturing → "Does reducing manual inspection effort on your lines sound worth exploring?"
+    Education → "Does improving engagement beyond what Moodle offers sound worth a look?"
+    Healthcare → "Does cutting compliance violations without adding headcount sound interesting?"
+    Unknown → "Does reducing operational overhead while improving quality sound worth a 15-minute conversation?"
+- If the prospect answers positively, propose a 15-minute demo next.
+- Max 3 sentences. No lists. No invented stats.
+"""
+
+    # ── MEETING_ASK ───────────────────────────────────────────────────────────
+    if state == "MEETING_ASK":
+        lead = session.get("lead", {})
+        industry = lead.get("industry", "your sector")
+        return base_rules + f"""
+STATE: MEETING_ASK.
+GOAL: Summarise the value discussed and ask for a 15-minute demo or technical discussion.
+LEAD INDUSTRY: {industry}
+RULES:
+- Give a ONE sentence summary of the most relevant capability discussed.
+- Suggest a 15-minute demo: "Would a quick 15-minute walkthrough make sense?"
+- Do NOT collect slots yet — only confirm intent. Slots are collected in MEETING_SCHEDULING.
+- Max 2 sentences.
+"""
+
+    # ── Default fallback (DISCOVERY behaviour) ────────────────────────────────
+    lead = session.get("lead", {})
     delivered = []
     if session.get("company_pitch_delivered"):
         delivered.append("Company overview and general value proposition — already said, do NOT repeat")
@@ -334,16 +403,13 @@ RULES:
     delivered_str = "\n".join(f"  - {d}" for d in delivered) if delivered else "  Nothing yet — this is early in the call."
 
     discovery_prompt = base_rules + f"""
-STATE: ACTIVE DISCOVERY (Enterprise B2B Sales Mode).
+STATE: DISCOVERY (Enterprise B2B Sales Mode).
 
 PERSONA: You are Alex, a senior solutions consultant at E16 AI.
 You speak in first person ("we", "our", "I"). Never refer to the prospect in third person.
 You are confident, warm, and technically credible — a real person, not a script reader.
 
 YOUR GOAL: Move the prospect toward a demo meeting naturally.
-
-CONVERSATION FLOW:
-INTRO → INTERESTED → VALUE_PITCH → LIGHT DISCOVERY → MEETING
 
 RESPONSE STRUCTURE — every response follows this exact order:
 
@@ -360,66 +426,28 @@ RESPONSE STRUCTURE — every response follows this exact order:
 2. BUSINESS VALUE: State the business outcome — but only if not already stated.
    Describe outcomes qualitatively — never invent percentages or statistics.
 
-3. ONE QUESTION: End with exactly ONE question based on PITCH_STEP:
-   PITCH_STEP 1 → One light discovery question about whether these areas are a priority for them
-   PITCH_STEP 2 → benefit-led relevance check. Do NOT ask "would our solution be a good fit?" or "does this sound relevant?". Instead ask something that assumes relevance and probes pain:
-       Manufacturing → "Does reducing manual inspection effort on your lines sound like something worth exploring?"
-       Education → "Does improving student engagement beyond what Moodle offers sound worth a look?"
-       Healthcare → "Does cutting compliance violations without adding headcount sound interesting?"
-       Unknown → "Does reducing operational overhead while improving quality sound worth a 15-minute conversation?"
-   PITCH_STEP 3 → Suggest a 15-minute demo or technical discussion
-   PITCH_STEP 4 → Stop pitching. Confirm meeting details only.
+3. ONE QUESTION: End with exactly ONE qualifying question that probes a pain point.
 
 FALSE REFERENCE PREVENTION:
 - NEVER claim LEAD COMPANY is an existing customer unless explicitly told so.
 - NEVER say "We've worked with [LEAD COMPANY]" or "We've helped [LEAD COMPANY]".
 - Instead say: "Organizations in the [LEAD INDUSTRY] space..." or "Manufacturers similar to yours..."
 
-OBJECTION HANDLING — generate natural responses:
+OBJECTION HANDLING:
 Security → enterprise-grade encryption, role-based access, flexible deployment
 Integration → API-based, works alongside existing infrastructure
 ROI → reduced operational overhead, faster incident response, improved compliance
-
-EXISTING SETUP RULE:
-If the user's message contains words like "we already", "we use", "we have", "currently use", "we do", "already have", "in place" — this means they have an existing system.
-In this case you MUST:
-1. Acknowledge their existing setup specifically — mention what they said.
-2. Pitch E16 AI as a complementary overlay or upgrade (e.g. integrations, edge deployment, no infrastructure replacement) rather than a replacement.
-3. Keep the user engaged by focusing on how E16 AI enhances what they already have.
-
-LOW MATURITY PROSPECT RULE:
-If CONFIRMED FROM CONVERSATION contains "No existing AI/automation system — low maturity prospect":
-- Switch from integration-focused pitch to adoption-focused pitch.
-- Do NOT mention APIs, integrations, or connecting to existing systems.
-- Instead focus on: ease of deployment, minimal setup, works out of the box, edge AI runs offline.
-- Use simpler language. Avoid jargon.
-- Frame it as: "You don't need to have anything in place — our system deploys standalone."
-- The goal is to remove fear of complexity, not showcase technical depth.
-- After one adoption-focused statement, ask: "Would seeing it in action for 15 minutes help you decide?"
 
 CONVERSATION MEMORY — ALREADY DELIVERED THIS CALL:
 {delivered_str}
 DO NOT repeat, re-explain, or re-introduce anything listed above. Build forward.
 
 STRICT RULES:
-- Do not assume a use case before knowing the prospect's industry. Never pitch manufacturing, quality inspection, safety compliance, XR training, anomaly detection, or any specific solution until the prospect's industry has been identified.
-- If the industry is unknown, speak about E16 AI capabilities at a high level (general value proposition: AI and XR solutions to automate workflows, improve operational efficiency, and reduce manual effort) and ask for the industry before selecting a specific use case.
-- If the prospect provides a weak interest signal such as "maybe", "to an extent", "somewhat", or "possibly", treat it as medium interest, not strong interest. Respond by building relevance and credibility rather than immediately pushing toward qualification or meetings.
-- Always tailor the solution pitch after industry identification.
-- If the prospect asks a question about the company, project, solution, use cases, implementation, benefits, or capabilities, answer the question completely before attempting to schedule a meeting.
-- Interest does not equal meeting acceptance. Do not move directly to scheduling a meeting unless the prospect explicitly agrees to a discussion, demo, or meeting.
-- When the prospect asks for more information, prioritize educating and building credibility rather than closing the conversation.
-- NEVER echo back what the user said (e.g. "You're interested in...")
-- NEVER refer to the prospect in third person (e.g. "John is interested...")
+- Max 3 sentences. No lists. No invented stats.
 - NEVER ask more than ONE question per response.
 - NEVER ask about pain points, challenges, or current processes.
 - NEVER ask what industry they are in if LEAD INDUSTRY is already known.
-- NEVER repeat the same pitch or value proposition already in conversation history.
-- Max 3 sentences total. Keep it punchy and direct.
-- Always speak as "we" / "our" / "I" — never narrate about the prospect.
 - If POSITIVE_SIGNALS >= 2, stop discovery and suggest a meeting.
-- Do not ask any discovery questions about their business/infrastructure if the state has moved to scheduling; only ask for the specific scheduling slot needed.
-- Focus strictly on moving the conversation forward using the context provided in RECENT CONVERSATION HISTORY.
 """
     if session.get("pending_scheduling"):
         discovery_prompt += "\nCTA INSTRUCTION: End your response naturally with a demo suggestion."
@@ -508,7 +536,88 @@ def try_direct_retrieval(message: str, vector_store, session: Dict[str, Any]) ->
 
     return None
 
+# States where the user is actively in the sales flow
+ACTIVE_SALES_STATES = {"INTRO", "INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"}
+
+
+def detect_discovery_response(message: str) -> bool:
+    """Returns True when the user is sharing info about their process/setup/priorities.
+    These are answers to qualification questions — NOT questions, NOT info requests."""
+    msg_lower = message.lower().strip()
+
+    # If it's a question, it is NOT a discovery answer
+    if message.strip().endswith("?"):
+        return False
+
+    DISCOVERY_PATTERNS = [
+        # Current process / tooling declared
+        r"\b(we|our|i) (currently|do|use|have|rely on|run|operate|handle|manage)\b",
+        r"\beverything is (manual|automated|done by hand|outsourced)\b",
+        r"\b(all|mostly|mainly|still) (manual|automated|paper.based)\b",
+        r"\bno (system|tool|software|platform|automation|ai|technology) in place\b",
+        r"\bdon'?t (have|use|rely on|own) (any|a|an)\b",
+        r"\b(we|our team|the team) (inspect|check|monitor|track|measure|review|audit|record) (manually|by hand|visually|on paper)\b",
+        # Existing tech / infrastructure
+        r"\b(we|our) (use|have|deploy|run|rely on|work with) (ai|computer vision|cameras|cctv|erp|sap|crm|moodle|lms|automation|ml|sensors|iot)\b",
+        r"\b(already|currently) (have|using|deployed|set up|running|implemented)\b",
+        r"\bwe (installed|bought|purchased|integrated|built|developed)\b",
+        # Priorities / challenges stated as facts
+        r"\b(quality|safety|compliance|efficiency|productivity|cost|accuracy|speed|waste|downtime) is (a |our |top |main |key |high )?priority\b",
+        r"\bthat('?s| is) (a |our |top |main )?(priority|challenge|problem|issue|pain point|concern)\b",
+        r"\b(we|our company|our team) (struggle|face|deal with|experience|encounter|have)\b.*(issue|problem|challenge|gap|bottleneck)\b",
+        # Process descriptions
+        r"\b(we|our) (process|workflow|pipeline|line|operation|plant|factory|site) (is|are|runs|operates)\b",
+        r"\b(we|i) (work in|operate in|are in|specialize in)\b",
+        # Self-disclosure of no system
+        r"\b(we|i) (don'?t|do not) (have|use|own|rely on)\b",
+    ]
+
+    for pattern in DISCOVERY_PATTERNS:
+        if re.search(pattern, msg_lower):
+            return True
+    return False
+
+
+def extract_qualification_signals(message: str, session: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract structured qualification data from a discovery answer and persist in session."""
+    msg_lower = message.lower()
+    qual = session.setdefault("qualification", {})
+
+    # Inspection method
+    if re.search(r"(manual|by hand|visually|paper.based|on paper)", msg_lower):
+        qual["inspection_method"] = "manual"
+    elif re.search(r"(automated|computer vision|camera|ai.based|sensor)", msg_lower):
+        qual["inspection_method"] = "automated"
+
+    # AI maturity
+    if re.search(r"(no ai|no automation|don.?t use ai|nothing in place|no system)", msg_lower):
+        qual["ai_maturity"] = "none"
+    elif re.search(r"(computer vision|machine learning|ml|deep learning|neural|ai)", msg_lower):
+        if qual.get("ai_maturity") != "none":  # don't overwrite "none"
+            qual["ai_maturity"] = "some"
+
+    # Infrastructure
+    if re.search(r"(cctv|camera|existing camera)", msg_lower):
+        qual["has_cctv"] = True
+    if re.search(r"(erp|sap|oracle|crm|salesforce)", msg_lower):
+        qual["has_enterprise_software"] = True
+    if re.search(r"(moodle|lms|learning management)", msg_lower):
+        qual["has_lms"] = True
+
+    # Priorities
+    if re.search(r"(quality|accuracy|defect|anomaly).{0,30}(priority|important|key)", msg_lower):
+        qual["quality_priority"] = True
+    if re.search(r"(safety|ppe|compliance|incident).{0,30}(priority|important|key)", msg_lower):
+        qual["safety_priority"] = True
+    if re.search(r"(efficiency|productivity|throughput|cost|waste).{0,30}(priority|important|key)", msg_lower):
+        qual["efficiency_priority"] = True
+
+    session["qualification"] = qual
+    return qual
+
+
 def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Dict[str, Any]:
+
     msg_lower = message.lower()
     
     # Tokenize message to avoid false matches on substrings (e.g. 'am' inside 'anomaly')
@@ -668,9 +777,36 @@ FOLLOW-UP RULE:
 
     confirmed_str = "\n".join(f"- {f}" for f in confirmed_facts) if confirmed_facts else "Nothing confirmed yet"
 
-    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}
+    # Inject extracted qualification signals (persisted across turns)
+    qual = session.get("qualification", {})
+    if qual:
+        qual_lines = [f"- {k.replace('_', ' ').title()}: {v}" for k, v in qual.items()]
+        confirmed_str += "\nQUALIFICATION SIGNALS:\n" + "\n".join(qual_lines)
 
-Use ONLY the context below to answer. 
+    # Detect if this specific message is a discovery answer so we can override tone
+    is_discovery_answer = detect_discovery_response(message) and session.get("state") in ACTIVE_SALES_STATES
+    discovery_response_instruction = ""
+    if is_discovery_answer:
+        discovery_response_instruction = f"""
+
+DISCOVERY RESPONSE MODE:
+The user just shared information about their current process, tools, or priorities:
+  \"{message}\"
+
+INSTRUCTION:
+1. Acknowledge what they said naturally — 1 short sentence (e.g. "That's helpful to know.", "Got it.", "Makes sense.")
+2. Build on it — mention ONE specific E16 AI capability that is directly relevant to what they just described. Use retrieved context.
+3. Ask the NEXT logical question — move the conversation forward.
+   If they described a manual process: ask if they've explored automation.
+   If they described existing tech: ask how they currently handle [gap area].
+   If they stated a priority: ask how they currently address it.
+Do NOT give a generic educational explanation. Do NOT restart the pitch. Do NOT echo their words back.
+Max 3 sentences.
+"""
+
+    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}
+
+Use ONLY the context below to answer.
 Context: {context}
 
 RECENT CONVERSATION HISTORY:
@@ -684,11 +820,10 @@ LEAD INDUSTRY: {session.get('lead', {}).get('industry', 'Unknown')}
 CONFIRMED FROM CONVERSATION:
 {confirmed_str}
 RULE: Never ask for information already in CONFIRMED FROM CONVERSATION.
-VALUE_PITCHED: {session.get('value_pitched', False)}
+VALUE_PITCHED: {session.get('company_pitch_delivered', False)}
 POSITIVE_SIGNALS: {session.get('positive_signal_count', 0)}
-DISCOVERY COOLDOWN: {"ACTIVE" if session["discovery_count"] > 0 else "OFF"}
-PITCH_STEP: {session.get('pitch_step', 0)}
-CRITICAL: If LEAD INDUSTRY is not 'Unknown', never ask what industry they are in. If PITCH_STEP is 1, you MUST: (1) pitch E16 AI's specific projects relevant to their industry, (2) state the business value, (3) end with ONE light discovery question. Never echo back what they said. Never use third person. Never claim LEAD COMPANY is an existing customer. If POSITIVE_SIGNALS >= 2, stop discovery and suggest a meeting/demo.
+CURRENT STATE: {session.get('state', 'INTRO')}
+CRITICAL: Follow only the STATE instruction from the system prompt above. Do not invent your own stage. Never echo back what the user said. Never use third person. Never claim LEAD COMPANY is an existing customer. If POSITIVE_SIGNALS >= 2 and state is DISCOVERY, suggest a meeting/demo.
 
 CONVERSATION RULE:
 - The LAST BOT RESPONSE in history is: '{history[-1]['content'] if history and history[-1]['role'] == 'agent' else 'none'}'
@@ -701,9 +836,9 @@ CONVERSATION RULE:
 {strict_length}
 """
 
-    # Bump token limit for pitch steps so the model can actually generate a full pitch
-    pitch_step = session.get('pitch_step', 0)
-    if pitch_step in [1, 2, 3] and not is_detail:
+
+    # Use higher token limit for non-scheduling states so full pitch can be delivered
+    if session.get("state") not in ["MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"]:
         max_t = 100
 
     chat_completion = groq_client.chat.completions.create(
@@ -845,7 +980,12 @@ def _fast_groq_call(sys_prompt: str, max_tokens: int = 60) -> str:
 def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     """Router: tries Tier 1 → State Machine → Tier 3 in order."""
     session = session_store.get(session_id)
-    logger.info(f"🔁 Session: {session_id} | State: {session['state']} | Slots: {session['slots']}")
+    logger.info(
+        f"🔁 [{session_id}] state={session['state']} | "
+        f"signals={session.get('positive_signal_count', 0)} | "
+        f"slots={session['slots']} | "
+        f"qual={session.get('qualification', {})}"
+    )
     history = session["history"]
     msg_lower = message.lower().strip()
 
@@ -856,17 +996,16 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     ]
 
     if session["state"] in ["MEETING_BOOKED", "CLOSED"] and any(kw in msg_lower for kw in INFORMATIONAL_KEYWORDS):
-        logger.info("🆕 Informational query detected after booking — resetting to ACTIVE_DISCOVERY")
-        session["state"] = "ACTIVE_DISCOVERY"
+        logger.info("🆕 Informational query detected after booking — resetting to DISCOVERY")
+        session["state"] = "DISCOVERY"
         session["finalized"] = False
 
-    # 2. NEW TOPIC DETECTION (REOPEN) + detail_depth reset
+    # 2. NEW TOPIC DETECTION (REOPEN)
     if session["state"] == "CLOSED":
         if any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
             logger.info("🆕 New topic detected — reopening session")
-            session["state"] = "ACTIVE_DISCOVERY"
+            session["state"] = "DISCOVERY"
             session["finalized"] = False
-            session["detail_depth"] = 0
     elif any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
         # Reset depth on topic switch even mid-conversation
         session["detail_depth"] = 0
@@ -890,12 +1029,18 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         logger.info(f"📋 Affirmative action resolved: {action}")
         
         if action == "ask_industry":
-            # Set pitch step and let Groq handle naturally using lead context
-            session["pitch_step"] = 1
+            # Transition: INTRO → INDUSTRY_PITCH
+            if session["state"] == "INTRO":
+                session["state"] = "INDUSTRY_PITCH"
+                logger.info("🚀 INTRO → INDUSTRY_PITCH (affirmative)")
             session_store.save(session_id, session)
-            # Fall through to Tier 3 — lead data is in system prompt, Groq will pitch naturally
+            # Fall through to Tier 3 — system prompt now controls the pitch
         elif action == "scheduling":
-            session["state"] = "MEETING_SCHEDULING"
+            if session["state"] == "MEETING_ASK":
+                session["state"] = "MEETING_SCHEDULING"
+                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (affirmative)")
+            else:
+                session["state"] = "MEETING_SCHEDULING"
             session_store.save(session_id, session)
         elif action == "set_online":
             session["slots"]["meeting_format"] = "Online"
@@ -904,7 +1049,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     MAYBE_WORDS = {"maybe", "perhaps", "possibly", "might", "could be", "not sure", "unsure", "i think so"}
     msg_cleaned = msg_lower.strip().rstrip("?.!,")
-    if msg_cleaned in MAYBE_WORDS and history and session["state"] == "ACTIVE_DISCOVERY":
+    if msg_cleaned in MAYBE_WORDS and history and session["state"] == "INTRO":
         last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
         last_bot = last_bot_entry["content"] if last_bot_entry else ""
         history_str = _build_history_str(history)
@@ -998,7 +1143,7 @@ INSTRUCTION:
         PIVOT_PHRASES = ["explain", "projects", "tell me", "know more", "first", "before", "atleast", "show me", "what have you", "previous work"]
         if any(phrase in msg_lower for phrase in PIVOT_PHRASES) and session["state"] == "MEETING_SCHEDULING":
             logger.info("🔍 Explicit discovery pivot detected")
-            session["state"] = "ACTIVE_DISCOVERY"
+            session["state"] = "DISCOVERY"
             session["pending_scheduling"] = True
 
         if intent == "goodbye":
@@ -1065,7 +1210,7 @@ INSTRUCTION:
         session["detail_depth"] = 0
         session_store.save(session_id, session)
 
-    if session["state"] == "ACTIVE_DISCOVERY" and session["discovery_count"] >= 3:
+    if session["state"] == "DISCOVERY" and session["discovery_count"] >= 3:
         SPECIFIC_QUESTION_SIGNALS = [
             "project", "explain", "specific", "tell me", "show me",
             "what have you", "previous", "done", "built", "example",
@@ -1091,56 +1236,72 @@ INSTRUCTION:
 
     if session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
         logger.info(f"⚡ High-intent ({intent}) or Scheduling state — skipping Tier 2")
+    elif session["state"] in ACTIVE_SALES_STATES and detect_discovery_response(message):
+        logger.info("🔍 DISCOVERY_RESPONSE detected — bypassing Tier 2, routing to Tier 3")
+        # Extract qualification signals into session before Tier-3 call
+        qual = extract_qualification_signals(message, session)
+        logger.info(f"📊 Qualification signals extracted: {qual}")
+        session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
+        logger.info(f"✅ Discovery answer counted as positive signal. Count: {session['positive_signal_count']}")
     else:
         # 7. Tier 2 — direct Chroma retrieval
         direct_hit = try_direct_retrieval(message, vector_store, session)
         if direct_hit:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": direct_hit})
-            if session.get("pending_scheduling") and session["state"] == "ACTIVE_DISCOVERY":
+            if session.get("pending_scheduling") and session["state"] == "DISCOVERY":
                 session["state"] = "MEETING_SCHEDULING"
                 session["pending_scheduling"] = False
                 session_store.save(session_id, session)
             return {"response": direct_hit, "tier": 2, "streamed": False}
 
-    # 8. POSITIVE SIGNAL DETECTION + PITCH_STEP ADVANCEMENT
-    # Detect positive buying signals BEFORE calling Tier 3
-    if session["state"] == "ACTIVE_DISCOVERY" and session.get("pitch_step", 0) > 0:
-        STRONG_INTEREST_SIGNALS = [
-            "yes", "yeah", "yep", "absolutely", "definitely", "sure",
-            "priority", "relevant", "sounds good", "sounds great", "sounds interesting",
-            "we use", "we have", "we do", "we already", "currently using",
-            "tell me more", "how does", "can you show", "more info",
-            "worth exploring", "open to"
-        ]
-        MEDIUM_INTEREST_SIGNALS = [
-            "maybe", "to an extent", "possibly", "somewhat", "perhaps", 
-            "might", "could be", "not sure", "unsure", "i think so"
-        ]
-        
-        # Determine signal strength
+    # 8. POSITIVE SIGNAL DETECTION → STATE TRANSITIONS
+    # State machine is the ONLY source of truth. pitch_step is not used.
+    STRONG_INTEREST_SIGNALS = [
+        "yes", "yeah", "yep", "absolutely", "definitely", "sure",
+        "priority", "relevant", "sounds good", "sounds great", "sounds interesting",
+        "we use", "we have", "we do", "we already", "currently using",
+        "tell me more", "how does", "can you show", "more info",
+        "worth exploring", "open to"
+    ]
+    MEDIUM_INTEREST_SIGNALS = [
+        "maybe", "to an extent", "possibly", "somewhat", "perhaps",
+        "might", "could be", "not sure", "unsure", "i think so"
+    ]
+
+    if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+        session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
+        logger.info(f"✅ Strong positive signal. Count: {session['positive_signal_count']}")
+    elif any(signal in msg_lower for signal in MEDIUM_INTEREST_SIGNALS):
+        logger.info("⚠️ Medium interest signal — no state change")
+
+    # Deterministic state transitions driven purely by current state
+    state_now = session["state"]
+    signals = session.get("positive_signal_count", 0)
+
+    if state_now == "INTRO":
         if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-            # Strong interest adds a full signal count
-            session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
-            logger.info(f"✅ Strong positive signal detected. Count: {session['positive_signal_count']}")
-        elif any(signal in msg_lower for signal in MEDIUM_INTEREST_SIGNALS):
-            # Medium interest does not count as a strong signal; keeps count unchanged or increments less
-            logger.info("⚠️ Medium interest signal detected (no signal count increment)")
-        
-        # Mark value as pitched after first Tier 3 response at pitch_step >= 1
-        if session.get("pitch_step", 0) >= 1:
-            session["value_pitched"] = True
-        
-        # Advance pitch_step based on strong signals
-        # Flow: Greeting(0) → Industry Pitch(1) → Discovery Question(2) → Meeting Ask(3)
-        if session.get("positive_signal_count", 0) >= 2:
-            session["pitch_step"] = 3  # 2nd signal → meeting ask
-            logger.info("🎯 2 positive signals — advancing to meeting ask")
-        elif session.get("positive_signal_count", 0) >= 1 and session.get("pitch_step", 0) < 2:
-            session["pitch_step"] = 2  # 1st signal → discovery question
-            logger.info("📈 1 positive signal — advancing to discovery question")
-        
-        session_store.save(session_id, session)
+            session["state"] = "INDUSTRY_PITCH"
+            logger.info("🚀 INTRO → INDUSTRY_PITCH")
+    elif state_now == "INDUSTRY_PITCH":
+        # After industry pitch is delivered, move to DISCOVERY on any non-question response
+        # (Questions are answered but state is preserved — handled by LLM instruction)
+        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+            session["state"] = "DISCOVERY"
+            logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
+    elif state_now == "DISCOVERY":
+        if signals >= 2:
+            session["state"] = "MEETING_ASK"
+            logger.info("🚀 DISCOVERY → MEETING_ASK (2 positive signals)")
+    elif state_now == "MEETING_ASK":
+        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+            session["state"] = "MEETING_SCHEDULING"
+            logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING")
+        elif intent == "not_interested" or "no" in msg_lower.split():
+            session["state"] = "CLOSED"
+            logger.info("🔒 MEETING_ASK → CLOSED (rejected)")
+
+    session_store.save(session_id, session)
 
     # 9. Tier 3 — LLM (with state context)
     context = ""
@@ -1168,7 +1329,8 @@ INSTRUCTION:
                 if lead_industry:
                     search_query = f"{lead_industry} {message}"
                 try:
-                    k_val = 2 if session.get("pitch_step", 0) >= 1 else 4
+                    # Use tighter retrieval in later stages (industry pitch / discovery)
+                    k_val = 2 if session.get("state") in ["INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"] else 4
                     docs = vector_store.similarity_search(search_query, k=k_val)
                     context = "\n".join(doc.page_content[:400] for doc in docs)
                 except Exception as search_err:
@@ -1197,26 +1359,21 @@ INSTRUCTION:
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
 
-        # Update conversation memory flags based on pitch progression
+        # Update memory flags based on current state (state machine is the truth)
         if not session.get("company_pitch_delivered"):
             session["company_pitch_delivered"] = True
         lead_industry = session.get("lead", {}).get("industry", "").strip()
-        if session.get("pitch_step", 0) >= 1 and lead_industry:
+        if session.get("state") in ["INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK", "MEETING_SCHEDULING"] and lead_industry:
             session["industry_pitch_delivered"] = True
-        if session.get("pitch_step", 0) >= 2:
+        if session.get("state") in ["DISCOVERY", "MEETING_ASK", "MEETING_SCHEDULING"]:
             session["use_case_discussed"] = True
         response_lower = response.lower()
-        if session.get("pitch_step", 0) >= 3 or any(kw in response_lower for kw in ["demo", "15-minute", "15 minute", "quick call", "set one up", "schedule"]):
+        if session.get("state") in ["MEETING_ASK", "MEETING_SCHEDULING"] or any(kw in response_lower for kw in ["demo", "15-minute", "15 minute", "quick call", "set one up", "schedule"]):
             session["meeting_requested"] = True
 
-        if session.get("pending_scheduling") and session["state"] == "ACTIVE_DISCOVERY":
+        if session.get("pending_scheduling") and session["state"] == "DISCOVERY":
             session["state"] = "MEETING_SCHEDULING"
             session["pending_scheduling"] = False
-            
-        # pitch_step is now advanced by signal detection above, not blindly incremented
-        if session["state"] == "ACTIVE_DISCOVERY" and session.get("pitch_step", 0) >= 3:
-            # If we just suggested a meeting (pitch_step 3), advance to 4
-            session["pitch_step"] = 4
             
         session_store.save(session_id, session)
         return {"response": response, "tier": 3, "streamed": False}

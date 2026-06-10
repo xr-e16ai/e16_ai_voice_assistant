@@ -71,7 +71,7 @@ async def call_complete(payload: dict):
     session = session_store.get(call_id)
     slots = session.get("slots", {})
     has_slots = any(slots.values()) if slots else False
-    state = session.get("state", "ACTIVE_DISCOVERY")
+    state = session.get("state", "INTRO")
     
     # A lead is interested if sentiment is positive OR if slots/scheduling was initiated
     is_interested = (sentiment.lower() == "positive" or state in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or has_slots)
