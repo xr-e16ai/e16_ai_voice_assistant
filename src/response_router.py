@@ -582,6 +582,35 @@ def detect_question_intent(message: str) -> bool:
             return True
     return False
 
+def detect_follow_up_discussion(message: str, history: List[Dict]) -> bool:
+    """Returns True if the user engages with the assistant's previous explanation."""
+    msg_lower = message.lower().strip()
+    
+    last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+    if not last_bot_entry or len(last_bot_entry["content"].split()) < 15:
+        return False
+
+    ENGAGEMENT_PATTERNS = [
+        r"\bthat makes sense\b",
+        r"\bthat sounds useful\b",
+        r"\bthat could help\b",
+        r"\bcan see that working\b",
+        r"\bit would help\b",
+        r"\bit can make it easier\b",
+        r"\bit makes it easier\b",
+        r"\bthat seems valuable\b",
+        r"\binteresting\b",
+        r"\bgood to know\b"
+    ]
+    for pattern in ENGAGEMENT_PATTERNS:
+        if re.search(pattern, msg_lower):
+            return True
+            
+    if ("help" in msg_lower or "easier" in msg_lower or "simpler" in msg_lower or "better" in msg_lower) and len(msg_lower.split()) > 4:
+        return True
+
+    return False
+
 def detect_discovery_response(message: str) -> bool:
     """Returns True when the user is sharing info about their process/setup/priorities.
     These are answers to qualification questions — NOT questions, NOT info requests."""
@@ -746,7 +775,7 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
 
     return current_slots
 
-def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False) -> str:
+def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False, is_discussion: bool = False) -> str:
     """Tier 3: Generate response using Groq + Llama with state machine context."""
     history = session["history"]
     is_summary_request = any(word in message.lower() for word in ["summarize", "summarise", "summary"])
@@ -790,6 +819,18 @@ INSTRUCTION:
 3. Do NOT immediately ask for a meeting (unless state is MEETING_SCHEDULING, see below).
 4. Do NOT repeat the company introduction.
 5. Do NOT repeat the previous pitch.{scheduling_append}
+"""
+
+    discussion_instruction = ""
+    if is_discussion:
+        discussion_instruction = """
+DISCUSSION MODE:
+The user is engaging with your previous explanation.
+INSTRUCTION:
+1. Acknowledge their insight naturally.
+2. Provide ONE additional brief insight or example.
+3. End with ONE relevant follow-up question to explore their specific needs.
+4. Do NOT immediately ask for a meeting or mention scheduling.
 """
 
     if is_detail:
@@ -864,7 +905,7 @@ Do NOT give a generic educational explanation. Do NOT restart the pitch. Do NOT 
 Max 3 sentences.
 """
 
-    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}{question_instruction}
+    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}{question_instruction}{discussion_instruction}
 
 Use ONLY the context below to answer.
 Context: {context}
@@ -1316,6 +1357,7 @@ INSTRUCTION:
             return {"response": direct_hit, "tier": 2, "streamed": False}
 
     is_question = detect_question_intent(message)
+    is_discussion = detect_follow_up_discussion(message, history)
 
     # 8. POSITIVE SIGNAL DETECTION → STATE TRANSITIONS
     # State machine is the ONLY source of truth.
@@ -1335,6 +1377,15 @@ INSTRUCTION:
         # State Safety Rule: Questions never change stage
         state_before = session["state"]
         logger.info(f"❓ QUESTION DETECTED | state_before = {state_before} | intent = QUESTION | state_after = {state_before}")
+    elif is_discussion:
+        state_before = session["state"]
+        if state_before in ["MEETING_SCHEDULING", "MEETING_ASK"]:
+            session["state"] = "DISCOVERY"
+            session["pending_scheduling"] = False
+            session["positive_signal_count"] = 0
+            logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | Downgrading state from {state_before} to DISCOVERY")
+        else:
+            logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | state = {state_before} (No downgrade needed)")
     else:
         if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
             session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
@@ -1385,7 +1436,7 @@ INSTRUCTION:
     context = ""
     try:
         # During scheduling, skip Chroma entirely — LLM only needs slot state, not project knowledge
-        if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
+        if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"] and not is_question and not is_discussion:
             context = "No external context needed. Focus only on confirming and collecting the user's scheduling details from CURRENT SLOTS."
         else:
             search_query = message
@@ -1415,7 +1466,7 @@ INSTRUCTION:
                     logger.error(f"⚠️ Vector search failed: {search_err}")
                     context = "E16 AI specializes in AR, VR, Mixed Reality and Spatial AI solutions for enterprise and education."
         
-        if session["state"] == "MEETING_SCHEDULING" and not is_question:
+        if session["state"] == "MEETING_SCHEDULING" and not is_question and not is_discussion:
             slots = session["slots"]
             if not slots.get("meeting_format"):
                 res = "Would an online meeting work for you, or would you prefer to meet in person?"
@@ -1432,7 +1483,7 @@ INSTRUCTION:
             return {"response": res, "tier": 1, "streamed": False}
 
         # Inject state into LLM call
-        response = get_groq_response_with_state(message, context, session, is_question=is_question)
+        response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion)
 
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
