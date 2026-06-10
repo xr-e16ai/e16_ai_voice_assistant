@@ -548,12 +548,19 @@ def detect_question_intent(message: str) -> bool:
         
     QUESTION_PATTERNS = [
         r"\btell me more\b",
+        r"\bi want to know more\b",
+        r"\bi wanna know more\b",
+        r"\bhow can you help me\b",
+        r"\bhow you can help\b",
+        r"\bexplain that\b",
         r"\bcan you explain\b",
         r"\bhow does that work\b",
         r"\bwhat exactly\b",
         r"\bwhat projects\b",
         r"\bbefore scheduling\b",
+        r"\bbefore that\b",
         r"\bunderstand more\b",
+        r"\bmore information first\b",
         r"\bshow me\b",
         r"\bgive me\b",
         r"\bwhat have you\b",
@@ -766,13 +773,14 @@ Focus on dense, accurate technical terms. Pick only the single most relevant pro
             scheduling_append = "\nAfter answering, naturally guide them back to scheduling. e.g. 'Once you're comfortable with the overview, we can continue scheduling that short discussion. Would you like to proceed?'"
             
         question_instruction = f"""
-QUESTION MODE:
+REQUEST_MORE_INFO / QUESTION MODE:
 The user interrupted to ask a question or request more info.
 INSTRUCTION:
-1. Answer the question directly and helpfully using the context.
-2. Do NOT immediately ask for a meeting (unless state is MEETING_SCHEDULING, see below).
-3. Do NOT repeat the company introduction.
-4. Do NOT restart the pitch.{scheduling_append}
+1. Answer the request for information directly and helpfully using the context.
+2. If industry is Manufacturing, prioritize explaining Quality Anomaly Detection and PPE Compliance Monitoring (reducing manual inspection effort, improving consistency).
+3. Do NOT immediately ask for a meeting (unless state is MEETING_SCHEDULING, see below).
+4. Do NOT repeat the company introduction.
+5. Do NOT repeat the previous pitch.{scheduling_append}
 """
 
     if is_detail:
