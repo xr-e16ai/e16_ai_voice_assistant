@@ -335,6 +335,7 @@ GOAL: Deliver a concise, industry-relevant value proposition using retrieved con
 RULES:
 - If industry is unknown, ask: "Just so I can be relevant — what sector does your organization operate in?"
 - If industry is known, mention ONE specific E16 AI project or capability most relevant to that sector.
+- When acknowledging their industry, sound natural (e.g. "Got it — [industry] is a great fit for what we do.") instead of robotic ("Now that we've established you're in the education sector...").
 - State a qualitative business outcome (no invented stats).
 - End with ONE light discovery question such as: "Is [challenge area] something you currently deal with?"
 - Max 3 sentences. No lists.
@@ -1350,9 +1351,18 @@ INSTRUCTION:
                 session["state"] = "MEETING_ASK"
                 logger.info("🚀 DISCOVERY → MEETING_ASK (2 positive signals)")
         elif state_now == "MEETING_ASK":
-            if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+            EXPLICIT_DEMO_SIGNALS = ["yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good", "let's do it", "go ahead", "why not"]
+            last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+            last_bot = last_bot_entry["content"].lower() if last_bot_entry else ""
+            bot_asked_for_meeting = any(kw in last_bot for kw in ["demo", "walkthrough", "15 minute", "meeting", "call", "schedule"])
+            is_short_yes = len(message.split()) <= 4 and any(s in msg_lower for s in EXPLICIT_DEMO_SIGNALS)
+            
+            if bot_asked_for_meeting and is_short_yes:
                 session["state"] = "MEETING_SCHEDULING"
-                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING")
+                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (confirmed demo intent)")
+            elif not bot_asked_for_meeting:
+                # Bot hasn't asked for demo yet — stay in MEETING_ASK, let system prompt handle it
+                logger.info("⚠️ MEETING_ASK state but bot hasn't asked for demo yet — staying")
             elif intent == "not_interested" or "no" in msg_lower.split():
                 session["state"] = "CLOSED"
                 logger.info("🔒 MEETING_ASK → CLOSED (rejected)")
