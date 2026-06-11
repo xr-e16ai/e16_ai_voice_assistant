@@ -43,6 +43,7 @@ class SessionStore:
                 "used_chunks": [],
                 "finalized": False,
                 "qualification_signals": [],
+                "asked_discovery_signals": [],
                 "meeting_confirmed": False,
                 "company_pitch_delivered": False,
                 "industry_pitch_delivered": False,
@@ -274,7 +275,7 @@ FAQ_PATTERNS = [
     },
 ]
 
-def get_system_prompt(session: Dict[str, Any]) -> str:
+def get_system_prompt(session: Dict[str, Any], next_discovery_q=None) -> str:
     """Generates a dynamic system prompt based on the current conversation state."""
     state = session.get("state", "INTRO")
     lead = session.get("lead", {})
@@ -383,79 +384,78 @@ RULES:
     if state == "DISCOVERY":
         lead = session.get("lead", {})
         industry = lead.get("industry", "your sector")
-        delivered = []
-        if session.get("company_pitch_delivered"):
-            delivered.append("Company overview — already said, do NOT repeat")
-        if session.get("industry_pitch_delivered"):
-            delivered.append(f"Industry pitch for {industry} — already delivered, move forward")
-        if session.get("use_case_discussed"):
-            delivered.append("Specific use case — already covered, build on it")
-        if session.get("meeting_requested"):
-            delivered.append("Demo / meeting suggestion — already made")
-        delivered_str = "\n".join(f"  - {d}" for d in delivered) if delivered else "  Nothing yet."
+
+        if next_discovery_q is None:
+            # Answering a mid-discovery question, or all questions exhausted
+            return base_rules + f"""
+STATE: DISCOVERY.
+LEAD INDUSTRY: {industry}
+GOAL: Respond naturally to what the user just said using the retrieved context.
+Do NOT ask a discovery question right now. End with a brief relevant observation.
+Max 2 sentences.
+"""
+
+        _, next_q_text = next_discovery_q
         return base_rules + f"""
 STATE: DISCOVERY.
-GOAL: Ask ONE benefit-led qualifying question to confirm relevance, then move toward a meeting.
 LEAD INDUSTRY: {industry}
 
-CONVERSATION MEMORY — ALREADY DELIVERED:
-{delivered_str}
+YOUR RESPONSE MUST FOLLOW THIS EXACT TWO-PART STRUCTURE — no exceptions:
+
+PART 1 — ACKNOWLEDGE (1 sentence, under 15 words):
+Briefly acknowledge the user's last answer. Choose the phrase that fits:
+  - Positive answer (yes / we do / it is): "That makes sense." | "Got it." | "Good to know."
+  - Negative answer (no / not yet / we don't): "Got it." | "Understood." | "Many {industry} teams are in the same position."
+  - Descriptive answer: "That's helpful to know." | "Appreciate you sharing that."
+
+PART 2 — ASK (1 sentence):
+Ask EXACTLY this question — do not rephrase, reword, or replace it:
+  "{next_q_text}"
 
 RULES:
-- Do NOT repeat anything already delivered above.
-
-DISCOVERY QUESTION RULES:
-The purpose of discovery is qualification, not solution design.
-Never ask the prospect to design, architect, customize, or explain how E16 AI solutions should be implemented.
-
-FORBIDDEN questions — never ask these:
-  "How do you think we can integrate this?"
-  "How would you tailor this solution?"
-  "How do you see this being implemented?"
-  "How would you customize this for your organization?"
-  "How do you think this could fit your setup?"
-  "How do you see AI impacting your operations?"
-
-REQUIRED — ask ONLY simple business qualification questions the prospect can answer YES or NO immediately:
-  Manufacturing:
-    "Do you currently perform inspections manually?"
-    "Is quality control a priority for your team?"
-    "Are you looking to reduce inspection effort on your lines?"
-  Education:
-    "Is student engagement a priority for your institution right now?"
-    "Do you currently use an LMS platform like Moodle or Canvas?"
-    "Are practical, hands-on learning experiences important for your students?"
-  Healthcare:
-    "Is compliance training a recurring challenge for your team?"
-    "Do you conduct regular staff safety training?"
-    "Is reducing training overhead a priority?"
-  Unknown industry:
-    "Is reducing operational overhead a current priority for your team?"
-    "Are you looking to improve efficiency on any specific workflows?"
-
-UNCERTAINTY HANDLING:
-If the prospect says "maybe", "not sure", "I don't know", or expresses uncertainty:
-  - Do NOT ask a complex or open-ended follow-up.
-  - Simplify. Ask an even easier YES/NO qualification question.
-  - Example: "Fair enough — is improving student outcomes something your team is actively focused on?"
-
-- Max 3 sentences per response. No lists. No invented stats.
+- Total response: 2 sentences only (acknowledgment + question).
+- Do NOT add a third sentence.
+- Do NOT volunteer information or pitch E16 AI solutions here.
+- Do NOT ask a different question.
 """
 
     # ── MEETING_ASK ───────────────────────────────────────────────────────────
     if state == "MEETING_ASK":
         lead = session.get("lead", {})
         industry = lead.get("industry", "your sector")
+        signals = session.get("qualification_signals", [])
+
+        _SIGNAL_DESCRIPTIONS = {
+            "manual_process":      "you currently rely on manual processes",
+            "quality_priority":    "quality control is a priority for your team",
+            "safety_priority":     "safety and compliance is a concern",
+            "no_automation":       "you haven't yet adopted AI or automation tools",
+            "engagement_priority": "student engagement is a priority for your institution",
+            "training_challenge":  "practical or hands-on training is a challenge to deliver",
+        }
+        phrases = [_SIGNAL_DESCRIPTIONS[s] for s in signals if s in _SIGNAL_DESCRIPTIONS]
+        if len(phrases) >= 2:
+            qual_summary = f"{phrases[0].capitalize()} and {phrases[1]}"
+        elif len(phrases) == 1:
+            qual_summary = phrases[0].capitalize()
+        else:
+            qual_summary = "the operational challenges we discussed"
+
         return base_rules + f"""
 STATE: MEETING_ASK.
-GOAL: Summarise the value discussed and ask for a 15-minute demo or technical discussion.
 LEAD INDUSTRY: {industry}
+QUALIFICATION SUMMARY: {qual_summary}
+
+YOUR RESPONSE MUST FOLLOW THIS EXACT THREE-PART STRUCTURE:
+1. SUMMARY (1 sentence): Start with "Based on what you've shared, {qual_summary}."
+2. RELEVANCE (1 sentence): Explain concisely why E16 AI is the right fit for this specific challenge. Use retrieved context.
+3. ASK (1 sentence): "Would a short 15-minute discussion make sense?"
+
 RULES:
-- Give a ONE sentence summary of the most relevant capability discussed.
-- Suggest a 15-minute demo: "Would a quick 15-minute walkthrough make sense?"
-- Do NOT collect slots yet — only confirm intent. Slots are collected in MEETING_SCHEDULING.
-- CRITICAL: Do NOT ask if they prefer "online or in person". Do NOT ask for their email. Only ask if they are open to the demo.
-- Max 2 sentences.
+- Exactly 3 sentences. No more, no less.
+- Do NOT ask any discovery questions.
+- Do NOT collect scheduling details — that happens next.
+- Do NOT ask about online or in-person preference.
 """
 
     # ── Default fallback (DISCOVERY behaviour) ────────────────────────────────
@@ -797,6 +797,50 @@ def score_qualification(message: str, session: Dict[str, Any]) -> int:
     return score
 
 
+# Fixed discovery question banks — one per industry, ordered by qualification priority.
+# Code picks the next unasked question; the LLM never invents its own.
+DISCOVERY_QUESTIONS: Dict[str, List[tuple]] = {
+    "Manufacturing": [
+        ("manual_process",   "Do you currently perform quality inspections manually?"),
+        ("quality_priority", "Is quality control a top priority for your team?"),
+        ("safety_priority",  "Are PPE or safety compliance concerns a challenge on your production lines?"),
+        ("no_automation",    "Have you explored any AI or computer vision tools for inspection yet?"),
+    ],
+    "Education": [
+        ("engagement_priority", "Is student engagement a priority for your institution right now?"),
+        ("no_automation",       "Do you currently use any interactive or immersive learning tools?"),
+        ("training_challenge",  "Are practical or hands-on training experiences difficult to deliver at scale?"),
+    ],
+    "Healthcare": [
+        ("safety_priority",    "Is compliance or safety training a recurring challenge for your team?"),
+        ("training_challenge", "Do your staff currently go through in-person training sessions?"),
+        ("no_automation",      "Have you explored simulation-based or digital training tools?"),
+    ],
+    "Generic": [
+        ("manual_process",   "Are there manual processes on your team you'd like to automate or improve?"),
+        ("quality_priority", "Is improving output quality or reducing errors a current priority?"),
+        ("no_automation",    "Have you looked at any AI or automation tools for your operations?"),
+    ],
+}
+
+
+def get_next_discovery_question(session: Dict[str, Any]) -> Optional[tuple]:
+    """Return the next (signal_name, question) not yet asked or already collected.
+    Marks the signal as asked in session. Returns None when all questions are exhausted."""
+    industry = session.get("lead", {}).get("industry", "").strip() or "Generic"
+    questions = DISCOVERY_QUESTIONS.get(industry, DISCOVERY_QUESTIONS["Generic"])
+    collected = set(session.get("qualification_signals", []))
+    asked = session.setdefault("asked_discovery_signals", [])
+
+    for signal_name, question in questions:
+        if signal_name not in collected and signal_name not in asked:
+            asked.append(signal_name)
+            session["asked_discovery_signals"] = asked
+            return signal_name, question
+
+    return None
+
+
 def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Dict[str, Any]:
 
     msg_lower = message.lower()
@@ -885,7 +929,7 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
 
     return current_slots
 
-def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False, is_discussion: bool = False) -> str:
+def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False, is_discussion: bool = False, next_discovery_q=None) -> str:
     """Tier 3: Generate response using Groq + Llama with state machine context."""
     history = session["history"]
     is_summary_request = any(word in message.lower() for word in ["summarize", "summarise", "summary"])
@@ -1012,7 +1056,7 @@ Do NOT give a generic educational explanation. Do NOT restart the pitch. Do NOT 
 Max 3 sentences.
 """
 
-    prompt = f"""{get_system_prompt(session)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}{question_instruction}{discussion_instruction}
+    prompt = f"""{get_system_prompt(session, next_discovery_q=next_discovery_q)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}{question_instruction}{discussion_instruction}
 
 Use ONLY the context below to answer.
 Context: {context}
@@ -1754,8 +1798,17 @@ INSTRUCTION:
             session_store.save(session_id, session)
             return {"response": res, "tier": 1, "streamed": False}
 
+        # Determine next discovery question — code picks it, LLM just phrases it
+        next_discovery_q = None
+        if session["state"] == "DISCOVERY" and not is_question and not is_discussion:
+            next_discovery_q = get_next_discovery_question(session)
+            if next_discovery_q is None and session.get("qualification_signals"):
+                # All questions exhausted with signals present — force to meeting ask
+                transition_state(session, "qualified_lead")
+                logger.info("🚀 DISCOVERY → MEETING_ASK (all discovery questions asked)")
+
         # Inject state into LLM call
-        response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion)
+        response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q)
 
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
