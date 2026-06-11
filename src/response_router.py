@@ -1714,11 +1714,19 @@ INSTRUCTION:
 
         if state_now == "INTRO":
             if any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
-                transition_state(session, "industry_provided")
-                logger.info("🚀 INTRO → INDUSTRY_PITCH")
+                transition_state(session, "interest_confirmed")  # INTRO → INDUSTRY_COLLECTION
+                logger.info("🚀 INTRO → INDUSTRY_COLLECTION")
+        elif state_now == "INDUSTRY_COLLECTION":
+            # Industry was already extracted at the top of get_response() — fire the transition
+            if session.get("lead", {}).get("industry", "").strip():
+                transition_state(session, "industry_provided")  # INDUSTRY_COLLECTION → INDUSTRY_PITCH
+                logger.info(f"🚀 INDUSTRY_COLLECTION → INDUSTRY_PITCH (industry: {session['lead']['industry']})")
         elif state_now == "INDUSTRY_PITCH":
             if any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
-                transition_state(session, "positive_response")
+                # Capture the qualification signal from the INDUSTRY_PITCH yes/no question
+                # before entering DISCOVERY so the first question isn't a repeat.
+                score_qualification(message, session)
+                transition_state(session, "positive_response")  # INDUSTRY_PITCH → DISCOVERY
                 logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
         elif state_now == "DISCOVERY":
             score = score_qualification(message, session)
