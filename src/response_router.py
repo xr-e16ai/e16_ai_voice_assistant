@@ -179,7 +179,13 @@ FAQ_PATTERNS = [
             r"\bplease end call\b",
             r"\bend the call\b",
             r"\bend call\b",
-            r"\bhang up\b"
+            r"\bhang up\b",
+            r"\bend\s+the\s+call\b",
+            r"\bstop\s+the\s+call\b",
+            r"\bend\s+this\s+call\b",
+            r"\bi\s+want\s+to\s+end\b",
+            r"\bplease\s+end\b",
+            r"\bstop\s+calling\s+me\b"
         ],
         "answer": "WRONG_NUMBER_END"
     },
@@ -373,7 +379,12 @@ RULES:
 - Generate the pitch around that specific solution and state its qualitative business outcome.
 - CRITICAL: Do not use generic phrases like "improve efficiency", "reduce manual effort", or "streamline workflows" unless tied directly to the specific solution chosen.
 - When acknowledging their industry, sound natural (e.g. "Got it — [industry] is a great fit for what we do.") instead of robotic ("Now that we've established you're in the education sector...").
-- End with ONE light discovery question related to the chosen solution (e.g., "Is improving practical learning experiences a priority for your institution?").
+- End with ONE simple YES/NO qualification question the prospect can answer immediately.
+  Good: "Is student engagement a priority for your institution right now?"
+  Good: "Do you currently perform manual quality inspections on your lines?"
+  Bad: "How do you see AI impacting your operations?"
+  Bad: "How would you integrate this into your existing setup?"
+  Bad: "How do you think this could benefit your organization?"
 - Max 3 sentences. No lists. No invented stats.
 """
 
@@ -401,14 +412,49 @@ CONVERSATION MEMORY — ALREADY DELIVERED:
 
 RULES:
 - Do NOT repeat anything already delivered above.
-- Ask exactly ONE probing question that assumes relevance and surfaces a pain point.
-  Examples:
-    Manufacturing → "Does reducing manual inspection effort on your lines sound worth exploring?"
-    Education → "Does improving engagement beyond what Moodle offers sound worth a look?"
-    Healthcare → "Does cutting compliance violations without adding headcount sound interesting?"
-    Unknown → "Does reducing operational overhead while improving quality sound worth a 15-minute conversation?"
-- If the prospect answers positively, propose a 15-minute demo next.
-- Max 3 sentences. No lists. No invented stats.
+
+DISCOVERY QUESTION RULES:
+The purpose of discovery is qualification, not solution design.
+Never ask the prospect to design, architect, customize, or explain how E16 AI solutions should be implemented.
+
+FORBIDDEN questions — never ask these:
+  "How do you think we can integrate this?"
+  "How would you tailor this solution?"
+  "How do you see this being implemented?"
+  "How would you customize this for your organization?"
+  "How do you think this could fit your setup?"
+  "How do you see AI impacting your operations?"
+
+REQUIRED — ask ONLY simple business qualification questions the prospect can answer YES or NO immediately:
+  Manufacturing:
+    "Do you currently perform inspections manually?"
+    "Is quality control a priority for your team?"
+    "Are you looking to reduce inspection effort on your lines?"
+  Education:
+    "Is student engagement a priority for your institution right now?"
+    "Do you currently use an LMS platform like Moodle or Canvas?"
+    "Are practical, hands-on learning experiences important for your students?"
+  Healthcare:
+    "Is compliance training a recurring challenge for your team?"
+    "Do you conduct regular staff safety training?"
+    "Is reducing training overhead a priority?"
+  Unknown industry:
+    "Is reducing operational overhead a current priority for your team?"
+    "Are you looking to improve efficiency on any specific workflows?"
+
+UNCERTAINTY HANDLING:
+If the prospect says "maybe", "not sure", "I don't know", or expresses uncertainty:
+  - Do NOT ask a complex or open-ended follow-up.
+  - Simplify. Ask an even easier YES/NO qualification question.
+  - Example: "Fair enough — is improving student outcomes something your team is actively focused on?"
+
+PROGRESSION RULE:
+After 1-2 positive qualification signals (yes, that's a priority, we do that manually, etc.):
+  - Stop asking qualification questions.
+  - Transition immediately to the meeting ask.
+  - Do NOT continue discovering beyond 2 confirmed signals.
+
+- Max 3 sentences per response. No lists. No invented stats.
 """
 
     # ── MEETING_ASK ───────────────────────────────────────────────────────────
@@ -962,6 +1008,9 @@ CONVERSATION RULE:
 - You MUST provide new information not already stated in the last 3 turns.
 - If the user confirmed something (said yes, agreed, showed interest) — move FORWARD in the conversation, do not repeat the same pitch.
 - After two consecutive affirmative responses from the user, you MUST either ask the soft check question or ask for the demo — not repeat the pitch.
+DISCOVERY RULE: Never ask the prospect to design, customize, or explain how E16 AI solutions should work for them — they don't know the product yet. Only ask simple YES/NO business qualification questions.
+UNCERTAINTY RULE: If the user said 'maybe', 'not sure', or 'I don't know' — do NOT ask a complex question. Simplify. Ask one easy YES/NO qualification question instead.
+PROGRESSION RULE: If POSITIVE_SIGNALS >= 2, stop asking qualification questions entirely. Transition to the meeting ask immediately.
 
 {length_rule}
 {strict_length}
