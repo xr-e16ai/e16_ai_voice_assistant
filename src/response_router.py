@@ -1236,7 +1236,24 @@ def _fast_groq_call(sys_prompt: str, max_tokens: int = 60) -> str:
 
 def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -> str:
     msg_lower = message.lower().strip()
-    
+
+    # 0. CHECK_PRESENCE — user verifying the bot is listening (mid-conversation).
+    # Only fires when there is conversation history so the very first "hello" is
+    # still handled by the FAQ greeting regex in Tier 1.
+    if history:
+        _PRESENCE_PATTERNS = [
+            r"^\s*(hello[\?!]+\s*){2,}",           # "hello? hello?"
+            r"^\s*hello[\?!]+\s*$",                # bare "hello?" mid-call
+            r"^\s*(hi[\?!]+|hey[\?!]+)\s*$",       # "hi?" / "hey?"
+            r"\bare you (still )?there\b",
+            r"\bcan you hear me\b",
+            r"\bare you (listening|online|available)\b",
+            r"\bhello\?.*are you\b",
+        ]
+        for _p in _PRESENCE_PATTERNS:
+            if re.search(_p, msg_lower):
+                return "CHECK_PRESENCE"
+
     # 1. REJECTION — only explicit opt-out language, never bare "no/nope/nah"
     rejection_patterns = [
         r"\bnot interested\b",
@@ -1409,7 +1426,12 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     # Calculate global intent early to enforce priorities
     global_intent = get_global_intent(message, history, session["state"])
-    logger.info(f"🎯 Global Intent Classified: {global_intent}")
+
+    # ── STRUCTURED ROUTER ENTRY LOG ───────────────────────────────────────────
+    logger.info(
+        f"📨 ROUTER | MSG={message!r:.80} | INTENT={global_intent} | "
+        f"STATE={session['state']} | Q_SIGNALS={session.get('qualification_signals', [])}"
+    )
 
     # Immediate rejection exit across ALL states (Priority 1)
     if global_intent == "REJECTION":
@@ -1430,6 +1452,24 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         res = "Understood. If this ever becomes a priority, we'd be happy to reconnect. Have a great day!"
         transition_state(session, "rejection")
         session["finalized"] = True
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 1, "streamed": False}
+
+    # CHECK_PRESENCE — user checking if the bot is still on the line.
+    # Resume the last unanswered question without changing state.
+    if global_intent == "CHECK_PRESENCE":
+        last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+        if last_bot_entry:
+            last_content = last_bot_entry["content"].strip()
+            # Extract final sentence (usually the pending question)
+            sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', last_content) if s.strip()]
+            last_q = sentences[-1] if sentences else last_content
+            res = f"Yes, I'm here! {last_q}"
+        else:
+            res = "Yes, I'm here! Could you tell me a bit about your industry?"
+        logger.info(f"📡 CHECK_PRESENCE handled | STATE={session['state']}")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
         session_store.save(session_id, session)
@@ -1498,11 +1538,20 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
                 session_store.save(session_id, session)
             # Fall through to Tier 3 — system prompt now controls the pitch
         elif action == "scheduling":
-            session["meeting_confirmed"] = True
             if session["state"] == "MEETING_ASK":
+                session["meeting_confirmed"] = True
                 transition_state(session, "meeting_accepted")
                 logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (affirmative, meeting_confirmed=True)")
+            elif session["state"] == "DISCOVERY":
+                # Safety guard: DISCOVERY must flow through MEETING_ASK first.
+                # The qualification scorer handles the DISCOVERY → MEETING_ASK transition;
+                # do not shortcut directly to MEETING_SCHEDULING here.
+                logger.info(
+                    "⚠️ Affirmative 'scheduling' blocked in DISCOVERY state — "
+                    "MEETING_ASK transition handled by qualification scorer"
+                )
             else:
+                session["meeting_confirmed"] = True
                 transition_state(session, "meeting_accepted")
             session_store.save(session_id, session)
         elif action == "set_online":
@@ -1597,7 +1646,10 @@ INSTRUCTION:
                 transition_state(session, "meeting_accepted")
 
     # 2. DETERMINISTIC SLOT EXTRACTION (Only during scheduling)
-    if session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or session.get("pending_scheduling"):
+    # Skip when the user is asking a question — e.g. "Why online meeting?" contains
+    # the word "online" and would incorrectly set meeting_format=Online.
+    if (session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or session.get("pending_scheduling")) \
+            and not is_question:
         logger.info("🎯 Running deterministic slot extraction")
         just_transitioned = (initial_state not in ["MEETING_SCHEDULING", "MEETING_BOOKED"])
         session["slots"] = extract_slots(message, session["slots"], force_disable_fallbacks=just_transitioned)
@@ -1799,6 +1851,37 @@ INSTRUCTION:
                     logger.error(f"⚠️ Vector search failed: {search_err}")
                     context = "E16 AI specializes in AR, VR, Mixed Reality and Spatial AI solutions for enterprise and education."
         
+        # ── QUESTION INTERRUPT during MEETING_SCHEDULING ─────────────────────
+        # Intent-first: if the user asks a question while we're collecting slots,
+        # answer it first, then explicitly re-ask the pending scheduling question.
+        # This block fires BEFORE the deterministic fast-path so the fast-path
+        # never silently swallows an interrupting question.
+        if is_question and session["state"] == "MEETING_SCHEDULING":
+            slots = session["slots"]
+            if not slots.get("meeting_format"):
+                resume_q = "Would an online meeting work for you, or do you have a preferred city?"
+            elif not slots.get("email"):
+                resume_q = "What email should we send the calendar invite to?"
+            else:
+                resume_q = "Shall I go ahead and confirm the booking?"
+
+            _interrupt_prompt = (
+                f"You are Alex from E16 AI.\n"
+                f"The prospect is scheduling a meeting and just asked: \"{message}\"\n"
+                f"Answer their question warmly and directly in 1 sentence.\n"
+                f"Then, without asking for extra detail, say: \"{resume_q}\"\n"
+                f"Rules: max 2 sentences. Do NOT ask for personal details in your answer."
+            )
+            res = _fast_groq_call(_interrupt_prompt, max_tokens=80)
+            logger.info(
+                f"❓ QUESTION interrupt during MEETING_SCHEDULING | "
+                f"resume_q={resume_q!r}"
+            )
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 3, "streamed": False}
+
         if session["state"] == "MEETING_SCHEDULING" and not is_question and not is_discussion:
             slots = session["slots"]
             if not slots.get("meeting_format"):
@@ -1841,6 +1924,26 @@ INSTRUCTION:
 
         # Inject state into LLM call
         response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q)
+
+        # ── HALLUCINATION POST-PROCESSOR ──────────────────────────────────────
+        # Strip invented customer references that violate the FALSE REFERENCE rule.
+        # The LLM sometimes says "We've helped a prominent manufacturer..." even
+        # when the system prompt explicitly forbids it.
+        _lead_industry = session.get("lead", {}).get("industry", "your sector")
+        response = re.sub(
+            r"\bwe'?ve helped (a |an |one )?(prominent |leading |major |top |well-known )?[\w\s]{2,40}"
+            r"(manufacturer|company|organization|firm|client|enterprise|business)\b[^.!?]*[.!?]",
+            f"Organizations in the {_lead_industry} space have seen significant improvements with our solution.",
+            response,
+            flags=re.IGNORECASE,
+        )
+        response = re.sub(
+            r"\bwe'?ve worked with (a |an |one )?(prominent |leading |major |top )?[\w\s]{2,40}"
+            r"(manufacturer|company|organization|firm|client|enterprise|business)\b[^.!?]*[.!?]",
+            f"Teams in the {_lead_industry} space have benefited from our solution.",
+            response,
+            flags=re.IGNORECASE,
+        )
 
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": response})
