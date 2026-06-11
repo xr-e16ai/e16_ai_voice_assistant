@@ -823,6 +823,11 @@ DISCOVERY_QUESTIONS: Dict[str, List[tuple]] = {
     ],
 }
 
+# Minimum number of named qualification signals required to advance to MEETING_ASK.
+# Once this threshold is reached, discovery stops immediately — no further questions
+# are asked regardless of how many remain in the bank.  Tune here to adjust call length.
+MIN_SIGNALS_FOR_MEETING = 2
+
 
 def get_next_discovery_question(session: Dict[str, Any]) -> Optional[tuple]:
     """Return the next (signal_name, question) not yet asked or already collected.
@@ -1675,9 +1680,11 @@ INSTRUCTION:
         logger.info("🔍 DISCOVERY_RESPONSE detected — bypassing Tier 2, routing to Tier 3")
         extract_qualification_signals(message, session)  # persist structured qual data
         score = score_qualification(message, session)
-        if score >= 2 and session["state"] == "DISCOVERY":
+        if score >= MIN_SIGNALS_FOR_MEETING and session["state"] == "DISCOVERY":
             transition_state(session, "qualified_lead")
-            logger.info(f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score})")
+            logger.info(
+                f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score} >= {MIN_SIGNALS_FOR_MEETING})"
+            )
     else:
         # 7. Tier 2 — direct Chroma retrieval
         direct_hit = try_direct_retrieval(message, vector_store, session)
@@ -1730,9 +1737,11 @@ INSTRUCTION:
                 logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
         elif state_now == "DISCOVERY":
             score = score_qualification(message, session)
-            if score >= 2:
+            if score >= MIN_SIGNALS_FOR_MEETING:
                 transition_state(session, "qualified_lead")
-                logger.info(f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score})")
+                logger.info(
+                    f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score} >= {MIN_SIGNALS_FOR_MEETING})"
+                )
         elif state_now == "MEETING_ASK":
             EXPLICIT_DEMO_SIGNALS = {
                 "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good",
@@ -1809,11 +1818,26 @@ INSTRUCTION:
         # Determine next discovery question — code picks it, LLM just phrases it
         next_discovery_q = None
         if session["state"] == "DISCOVERY" and not is_question and not is_discussion:
-            next_discovery_q = get_next_discovery_question(session)
-            if next_discovery_q is None and session.get("qualification_signals"):
-                # All questions exhausted with signals present — force to meeting ask
+            # ── QUALIFICATION GATE ────────────────────────────────────────────────
+            # Check signal count BEFORE fetching the next question.  If we already
+            # have enough evidence, transition immediately and skip question fetch.
+            # This prevents the LLM from receiving a next_discovery_q even when the
+            # state just flipped to MEETING_ASK in the same turn.
+            current_score = len(session.get("qualification_signals", []))
+            if current_score >= MIN_SIGNALS_FOR_MEETING:
                 transition_state(session, "qualified_lead")
-                logger.info("🚀 DISCOVERY → MEETING_ASK (all discovery questions asked)")
+                logger.info(
+                    f"🚀 DISCOVERY → MEETING_ASK (qualification gate: score={current_score} >= {MIN_SIGNALS_FOR_MEETING})"
+                )
+            else:
+                next_discovery_q = get_next_discovery_question(session)
+                if next_discovery_q is None and session.get("qualification_signals"):
+                    # All questions exhausted with at least one signal — push to meeting ask
+                    transition_state(session, "qualified_lead")
+                    logger.info("🚀 DISCOVERY → MEETING_ASK (all discovery questions exhausted)")
+                elif next_discovery_q is None:
+                    # All questions exhausted with zero signals — log and stay gracefully
+                    logger.info("⚠️ DISCOVERY — all questions exhausted with no signals collected")
 
         # Inject state into LLM call
         response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q)
