@@ -41,9 +41,9 @@ class SessionStore:
                 "slots": {"email": None, "meeting_format": None},
                 "pending_scheduling": False,
                 "used_chunks": [],
-                "discovery_count": 0,
                 "finalized": False,
-                "positive_signal_count": 0,
+                "qualification_signals": [],
+                "meeting_confirmed": False,
                 "company_pitch_delivered": False,
                 "industry_pitch_delivered": False,
                 "meeting_requested": False,
@@ -448,12 +448,6 @@ If the prospect says "maybe", "not sure", "I don't know", or expresses uncertain
   - Simplify. Ask an even easier YES/NO qualification question.
   - Example: "Fair enough — is improving student outcomes something your team is actively focused on?"
 
-PROGRESSION RULE:
-After 1-2 positive qualification signals (yes, that's a priority, we do that manually, etc.):
-  - Stop asking qualification questions.
-  - Transition immediately to the meeting ask.
-  - Do NOT continue discovering beyond 2 confirmed signals.
-
 - Max 3 sentences per response. No lists. No invented stats.
 """
 
@@ -531,7 +525,6 @@ STRICT RULES:
 - NEVER ask more than ONE question per response.
 - NEVER ask about pain points, challenges, or current processes.
 - NEVER ask what industry they are in if LEAD INDUSTRY is already known.
-- If POSITIVE_SIGNALS >= 2, stop discovery and suggest a meeting.
 """
     if session.get("pending_scheduling"):
         discovery_prompt += "\nCTA INSTRUCTION: End your response naturally with a demo suggestion."
@@ -763,6 +756,54 @@ def extract_qualification_signals(message: str, session: Dict[str, Any]) -> Dict
     return qual
 
 
+# Named signals mapped to (message_pattern, optional_bot_context_pattern)
+# Bot context pattern lets a short "yes" inherit meaning from the question that was just asked.
+_SIGNAL_RULES = [
+    # Explicit process declarations
+    (r"\b(manual|by hand|visually|manually|on paper)\b", None, "manual_process"),
+    (r"\b(no|don.?t|not).{0,20}(ai|computer vision|cv|automation|system in place)\b", None, "no_automation"),
+    (r"\b(haven.?t|have not).{0,20}(implemented|deployed|adopted).{0,20}(ai|automation|computer vision)\b", None, "no_automation"),
+    # Quality / safety / engagement stated as priority or challenge
+    (r"\b(quality|defect|anomaly).{0,25}(priority|important|key|challenge|issue|problem)\b", None, "quality_priority"),
+    (r"\b(safety|ppe|incident|injury|accident).{0,25}(priority|concern|challenge|issue|important)\b", None, "safety_priority"),
+    (r"\b(engag|student.{0,10}engag).{0,25}(priority|challenge|issue|problem)\b", None, "engagement_priority"),
+    (r"\b(training|practical|hands.on).{0,25}(challenge|hard|difficult|issue|problem)\b", None, "training_challenge"),
+    # Short affirmatives that inherit meaning from the bot's last question
+    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bmanual\b|\bby hand\b|\binspect\b", "manual_process"),
+    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bquality\b|\bdefect\b|\banomaly\b", "quality_priority"),
+    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bsafety\b|\bppe\b|\bincident\b", "safety_priority"),
+    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bengag\b|\bstudent\b", "engagement_priority"),
+    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\btraining\b|\bpractical\b|\bhands.on\b", "training_challenge"),
+    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"no.{0,15}(ai|automation|computer vision)|haven.?t.{0,15}(implemented|deployed)\b", "no_automation"),
+    # "it's a priority / challenge" without naming the topic — inherit from bot context
+    (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bquality\b|\bdefect\b", "quality_priority"),
+    (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bsafety\b|\bppe\b", "safety_priority"),
+    (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bengag\b|\bstudent\b", "engagement_priority"),
+    (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\btraining\b|\bpractical\b", "training_challenge"),
+]
+
+
+def score_qualification(message: str, session: Dict[str, Any]) -> int:
+    """Detect named qualification signals, append unique ones to session, return current score."""
+    msg_lower = message.lower().strip()
+    signals: List[str] = session.setdefault("qualification_signals", [])
+    history = session.get("history", [])
+    last_bot = next((h["content"].lower() for h in reversed(history) if h["role"] == "agent"), "")
+
+    for msg_pattern, bot_pattern, signal_name in _SIGNAL_RULES:
+        if signal_name in signals:
+            continue
+        if re.search(msg_pattern, msg_lower):
+            if bot_pattern is None or re.search(bot_pattern, last_bot):
+                signals.append(signal_name)
+                logger.info(f"🎯 Qualification signal: {signal_name}")
+
+    session["qualification_signals"] = signals
+    score = len(signals)
+    logger.info(f"📊 Qualification score: {score} | signals: {signals}")
+    return score
+
+
 def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Dict[str, Any]:
 
     msg_lower = message.lower()
@@ -861,9 +902,6 @@ def get_groq_response_with_state(message: str, context: str, session: Dict[str, 
     history_str = ""
     for turn in history[history_window:]:
         history_str += f"{turn['role'].upper()}: {turn['content']}\n"
-
-    if is_user_answer(message) and len(session["history"]) > 4:
-        session["discovery_count"] += 1
 
     # DETAIL MODE: expand on last answer without fetching new facts
     detail_instruction = ""
@@ -998,19 +1036,16 @@ CONFIRMED FROM CONVERSATION:
 {confirmed_str}
 RULE: Never ask for information already in CONFIRMED FROM CONVERSATION.
 VALUE_PITCHED: {session.get('company_pitch_delivered', False)}
-POSITIVE_SIGNALS: {session.get('positive_signal_count', 0)}
 CURRENT STATE: {session.get('state', 'INTRO')}
-CRITICAL: Follow only the STATE instruction from the system prompt above. Do not invent your own stage. Never echo back what the user said. Never use third person. Never claim LEAD COMPANY is an existing customer. If POSITIVE_SIGNALS >= 2 and state is DISCOVERY, suggest a meeting/demo.
+CRITICAL: Follow only the STATE instruction from the system prompt above. Do not invent your own stage. Never echo back what the user said. Never use third person. Never claim LEAD COMPANY is an existing customer.
 
 CONVERSATION RULE:
 - The LAST BOT RESPONSE in history is: '{history[-1]['content'] if history and history[-1]['role'] == 'agent' else 'none'}'
 - You are FORBIDDEN from repeating any sentence from that last response.
 - You MUST provide new information not already stated in the last 3 turns.
 - If the user confirmed something (said yes, agreed, showed interest) — move FORWARD in the conversation, do not repeat the same pitch.
-- After two consecutive affirmative responses from the user, you MUST either ask the soft check question or ask for the demo — not repeat the pitch.
 DISCOVERY RULE: Never ask the prospect to design, customize, or explain how E16 AI solutions should work for them — they don't know the product yet. Only ask simple YES/NO business qualification questions.
 UNCERTAINTY RULE: If the user said 'maybe', 'not sure', or 'I don't know' — do NOT ask a complex question. Simplify. Ask one easy YES/NO qualification question instead.
-PROGRESSION RULE: If POSITIVE_SIGNALS >= 2, stop asking qualification questions entirely. Transition to the meeting ask immediately.
 
 {length_rule}
 {strict_length}
@@ -1284,7 +1319,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     session = session_store.get(session_id)
     logger.info(
         f"🔁 [{session_id}] state={session['state']} | "
-        f"signals={session.get('positive_signal_count', 0)} | "
+        f"qual_score={len(session.get('qualification_signals', []))} | "
         f"slots={session['slots']} | "
         f"qual={session.get('qualification', {})}"
     )
@@ -1324,10 +1359,10 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
 
     # Immediate meeting transition across ALL states (Priority 2)
     if global_intent == "MEETING_REQUEST":
-        # Use transition_state to enforce proper flow
+        session["meeting_confirmed"] = True
         transition_state(session, "meeting_accepted")
         session["pending_scheduling"] = False
-        logger.info("🚀 MEETING_REQUEST -> Transitioning state to MEETING_SCHEDULING via transition_state")
+        logger.info("🚀 MEETING_REQUEST -> meeting_confirmed=True, transitioning via transition_state")
     is_question = (global_intent in ("QUESTION", "REQUEST_MORE_INFO"))
     is_discussion = (global_intent == "FOLLOW_UP_DISCUSSION")
 
@@ -1337,7 +1372,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         if state_before in ["MEETING_SCHEDULING", "MEETING_ASK"]:
             transition_state(session, "reset_to_discovery")
             session["pending_scheduling"] = False
-            session["positive_signal_count"] = 0
+            session["qualification_signals"] = []
             logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | Downgrading state from {state_before} to DISCOVERY")
 
     INFORMATIONAL_KEYWORDS = [
@@ -1385,9 +1420,10 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
                 session_store.save(session_id, session)
             # Fall through to Tier 3 — system prompt now controls the pitch
         elif action == "scheduling":
+            session["meeting_confirmed"] = True
             if session["state"] == "MEETING_ASK":
                 transition_state(session, "meeting_accepted")
-                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (affirmative via transition_state)")
+                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (affirmative, meeting_confirmed=True)")
             else:
                 transition_state(session, "meeting_accepted")
             session_store.save(session_id, session)
@@ -1545,7 +1581,8 @@ INSTRUCTION:
             res = "For a full walkthrough of what we've done, a quick demo would be the best way — want me to set one up?"
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
-            transition_state(session, "meeting_accepted")
+            if session["state"] == "DISCOVERY":
+                transition_state(session, "qualified_lead")  # → MEETING_ASK; user hasn't confirmed yet
             session_store.save(session_id, session)
             return {"response": res, "tier": 1, "streamed": False}
         # Otherwise fall through to Tier 3 with enriched system prompt (handled in get_groq_response_with_state)
@@ -1559,39 +1596,15 @@ INSTRUCTION:
         session["detail_depth"] = 0
         session_store.save(session_id, session)
 
-    if session["state"] == "DISCOVERY" and session["discovery_count"] >= 3:
-        SPECIFIC_QUESTION_SIGNALS = [
-            "project", "explain", "specific", "tell me", "show me",
-            "what have you", "previous", "done", "built", "example",
-            "detail", "elaborate", "how does", "what is"
-        ]
-        if follow_up_result == "detail_request" or any(kw in msg_lower for kw in SPECIFIC_QUESTION_SIGNALS):
-            # User asked something specific — answer it first, then go to scheduling
-            logger.info("🎯 Threshold reached — answering last question first then scheduling")
-            session["detail_mode"] = True
-            session["discovery_count"] = 0
-            session["pending_scheduling"] = True
-            session_store.save(session_id, session)
-            # Fall through to Tier 3 to answer with demo CTA embedded
-        else:
-            # Generic message — safe to transition immediately
-            logger.info("🎯 Discovery threshold reached — transitioning to meeting now")
-            transition_state(session, "meeting_accepted")
-            res = "Based on what you've shared, I think a quick demo would be the best next step — can I get your name to set one up?"
-            history.append({"role": "user", "content": message})
-            history.append({"role": "agent", "content": res})
-            session_store.save(session_id, session)
-            return {"response": res, "tier": 1, "streamed": False}
-
     if session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
         logger.info(f"⚡ High-intent ({intent}) or Scheduling state — skipping Tier 2")
     elif session["state"] in ACTIVE_SALES_STATES and detect_discovery_response(message):
         logger.info("🔍 DISCOVERY_RESPONSE detected — bypassing Tier 2, routing to Tier 3")
-        # Extract qualification signals into session before Tier-3 call
-        qual = extract_qualification_signals(message, session)
-        logger.info(f"📊 Qualification signals extracted: {qual}")
-        session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
-        logger.info(f"✅ Discovery answer counted as positive signal. Count: {session['positive_signal_count']}")
+        extract_qualification_signals(message, session)  # persist structured qual data
+        score = score_qualification(message, session)
+        if score >= 2 and session["state"] == "DISCOVERY":
+            transition_state(session, "qualified_lead")
+            logger.info(f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score})")
     else:
         # 7. Tier 2 — direct Chroma retrieval
         direct_hit = try_direct_retrieval(message, vector_store, session)
@@ -1606,73 +1619,56 @@ INSTRUCTION:
 
     # is_question and is_discussion are set early at the start of get_response using get_global_intent
 
-    # 8. POSITIVE SIGNAL DETECTION → STATE TRANSITIONS
-    # State machine is the ONLY source of truth.
-    STRONG_INTEREST_SIGNALS = [
+    # 8. STATE TRANSITIONS — driven entirely by code, never by LLM
+    AFFIRMATIVE_SIGNALS = {
         "yes", "yeah", "yep", "absolutely", "definitely", "sure",
-        "priority", "relevant", "sounds good", "sounds great", "sounds interesting",
-        "we use", "we have", "we do", "we already", "currently using",
-        "tell me more", "how does", "can you show", "more info",
-        "worth exploring", "open to"
-    ]
-    MEDIUM_INTEREST_SIGNALS = [
-        "maybe", "to an extent", "possibly", "somewhat", "perhaps",
-        "might", "could be", "not sure", "unsure", "i think so"
-    ]
+        "sounds good", "sounds great", "sounds interesting", "worth exploring", "open to"
+    }
 
     if is_question:
-        # State Safety Rule: Questions never change stage
         state_before = session["state"]
-        logger.info(f"❓ QUESTION DETECTED | state_before = {state_before} | intent = QUESTION | state_after = {state_before}")
+        logger.info(f"❓ QUESTION — state held at {state_before}")
     elif is_discussion:
         state_before = session["state"]
         if state_before in ["MEETING_SCHEDULING", "MEETING_ASK"]:
             transition_state(session, "reset_to_discovery")
             session["pending_scheduling"] = False
-            session["positive_signal_count"] = 0
             logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | Downgrading state from {state_before} to DISCOVERY")
         else:
             logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | state = {state_before} (No downgrade needed)")
     else:
-        if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
-            session["positive_signal_count"] = session.get("positive_signal_count", 0) + 1
-            logger.info(f"✅ Strong positive signal. Count: {session['positive_signal_count']}")
-        elif any(signal in msg_lower for signal in MEDIUM_INTEREST_SIGNALS):
-            logger.info("⚠️ Medium interest signal — no state change")
-
-        # Deterministic state transitions driven purely by current state
         state_now = session["state"]
-        signals = session.get("positive_signal_count", 0)
 
         if state_now == "INTRO":
-            if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+            if any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
                 transition_state(session, "industry_provided")
                 logger.info("🚀 INTRO → INDUSTRY_PITCH")
         elif state_now == "INDUSTRY_PITCH":
-            if any(signal in msg_lower for signal in STRONG_INTEREST_SIGNALS):
+            if any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
                 transition_state(session, "positive_response")
                 logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
         elif state_now == "DISCOVERY":
-            if signals >= 2:
+            score = score_qualification(message, session)
+            if score >= 2:
                 transition_state(session, "qualified_lead")
-                logger.info("🚀 DISCOVERY → MEETING_ASK (2 positive signals)")
+                logger.info(f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score})")
         elif state_now == "MEETING_ASK":
-            EXPLICIT_DEMO_SIGNALS = [
-                "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good", 
-                "let's do it", "go ahead", "why not", "schedule it", "book a meeting", 
+            EXPLICIT_DEMO_SIGNALS = {
+                "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good",
+                "let's do it", "go ahead", "why not", "schedule it", "book a meeting",
                 "i'd be interested", "let's set something up"
-            ]
+            }
             last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
             last_bot = last_bot_entry["content"].lower() if last_bot_entry else ""
             bot_asked_for_meeting = any(kw in last_bot for kw in ["demo", "walkthrough", "15 minute", "meeting", "call", "schedule"])
             is_short_yes = len(message.split()) <= 4 and any(s in msg_lower for s in EXPLICIT_DEMO_SIGNALS)
-            
+
             if bot_asked_for_meeting and is_short_yes:
+                session["meeting_confirmed"] = True
                 transition_state(session, "meeting_accepted")
-                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (confirmed demo intent)")
+                logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (meeting_confirmed=True)")
             elif not bot_asked_for_meeting:
-                # Bot hasn't asked for demo yet — stay in MEETING_ASK, let system prompt handle it
-                logger.info("⚠️ MEETING_ASK state but bot hasn't asked for demo yet — staying")
+                logger.info("⚠️ MEETING_ASK — bot hasn't asked for demo yet, staying")
             elif intent == "not_interested" or "no" in msg_lower.split():
                 transition_state(session, "rejection")
                 logger.info("🔒 MEETING_ASK → CLOSED (rejected)")
