@@ -1344,15 +1344,63 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
     if state == "MEETING_ASK":
         EXPLICIT_DEMO_SIGNALS = {
             "yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "why not", "sounds good", 
-            "let's do it", "go ahead", "why not", "schedule it", "book a meeting", 
-            "i'd be interested", "let's set something up"
+            "let's do it", "go ahead", "schedule it", "book a meeting", 
+            "i'd be interested", "let's set something up",
+            "works", "that works", "works for me", "makes sense", "sounds reasonable", "fine by me", "okay let's do it"
         }
-        msg_words_clean = set(re.sub(r'[^\w\s]', '', msg_lower).split())
-        if msg_words_clean.intersection(EXPLICIT_DEMO_SIGNALS) and len(msg_words_clean) <= 4:
+        if len(message.split()) <= 4 and any(s in msg_lower for s in EXPLICIT_DEMO_SIGNALS):
             explicit_request = True
 
     if explicit_request:
         return "MEETING_REQUEST"
+
+    if state == "MEETING_ASK" and not explicit_request:
+        # Semantic Fallback for Meeting Ask
+        last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+        if last_bot_entry:
+            last_bot_message = last_bot_entry["content"]
+            prompt = f"""You are an intent classifier.
+
+Current State: {state}
+Assistant Message: {last_bot_message}
+User Message: {message}
+
+Classify the user message into exactly one category:
+MEETING_ACCEPTED
+MEETING_DECLINED
+QUESTION
+OBJECTION
+OTHER
+
+Guidelines:
+
+MEETING_ACCEPTED:
+The user agrees to the proposed discussion or meeting.
+Examples: yes, works, that works, sounds good, probably, let's do it, I think that would help, could be useful, I'm open to that
+
+MEETING_DECLINED:
+The user rejects the meeting.
+Examples: no, not interested, not right now, maybe later
+
+QUESTION:
+The user asks a question.
+Examples: why online?, how does that work?, what would we discuss?
+
+OBJECTION:
+The user expresses hesitation or requests more information before committing.
+Examples: I need more details first, tell me more before scheduling, not sure yet
+
+Return only the intent label."""
+            fallback_intent = _fast_groq_call(prompt, max_tokens=10)
+            logger.info(f"🧠 Semantic Fallback Classifier Output: {fallback_intent}")
+            if "MEETING_ACCEPTED" in fallback_intent:
+                return "MEETING_REQUEST"
+            elif "MEETING_DECLINED" in fallback_intent:
+                return "MEETING_DECLINED"
+            elif "QUESTION" in fallback_intent:
+                return "QUESTION"
+            elif "OBJECTION" in fallback_intent:
+                return "OBJECTION"
 
     # 3. QUESTION
     if "?" in message or detect_question_intent(message):
@@ -1481,7 +1529,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         transition_state(session, "meeting_accepted")
         session["pending_scheduling"] = False
         logger.info("🚀 MEETING_REQUEST -> meeting_confirmed=True, transitioning via transition_state")
-    is_question = (global_intent in ("QUESTION", "REQUEST_MORE_INFO"))
+    is_question = (global_intent in ("QUESTION", "REQUEST_MORE_INFO", "OBJECTION"))
     is_discussion = (global_intent == "FOLLOW_UP_DISCUSSION")
 
     # Early state downgrade for FOLLOW_UP_DISCUSSION
@@ -1798,7 +1846,8 @@ INSTRUCTION:
             EXPLICIT_DEMO_SIGNALS = {
                 "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good",
                 "let's do it", "go ahead", "why not", "schedule it", "book a meeting",
-                "i'd be interested", "let's set something up"
+                "i'd be interested", "let's set something up",
+                "works", "that works", "works for me", "makes sense", "sounds reasonable", "fine by me", "okay let's do it"
             }
             last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
             last_bot = last_bot_entry["content"].lower() if last_bot_entry else ""
