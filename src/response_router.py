@@ -257,15 +257,6 @@ FAQ_PATTERNS = [
     },
     {
         "patterns": [
-            r"^\s*no\.?\s*$",
-            r"^\s*nope\.?\s*$",
-            r"^\s*nah\.?\s*$",
-            r"^\s*not really\.?\s*$",
-        ],
-        "answer": "NOT_INTERESTED_END"
-    },
-    {
-        "patterns": [
             r"thank you",
             r"thanks",
             r"goodbye",
@@ -690,6 +681,8 @@ def detect_discovery_response(message: str) -> bool:
         return False
 
     DISCOVERY_PATTERNS = [
+        # Short negative answers to discovery questions
+        r"^\s*(no|nope|nah|not yet|not currently|not really|we don.?t|don.?t have)\s*[\.\!]?\s*$",
         # Current process / tooling declared
         r"\b(we|our|i) (currently|do|use|have|rely on|run|operate|handle|manage)\b",
         r"\beverything is (manual|automated|done by hand|outsourced)\b",
@@ -1195,7 +1188,7 @@ def _fast_groq_call(sys_prompt: str, max_tokens: int = 60) -> str:
 def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -> str:
     msg_lower = message.lower().strip()
     
-    # 1. REJECTION
+    # 1. REJECTION — only explicit opt-out language, never bare "no/nope/nah"
     rejection_patterns = [
         r"\bnot interested\b",
         r"\bnot\s+interested\b",
@@ -1223,14 +1216,40 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
         r"\bend the call\b",
         r"\bend call\b",
         r"\bhang up\b",
-        r"^\s*no\.?\s*$",
-        r"^\s*nope\.?\s*$",
-        r"^\s*nah\.?\s*$",
-        r"^\s*not really\.?\s*$"
+        r"\bwe.?re good\b",
+        r"\bnot for us\b",
+        r"\bnot relevant\b",
+        r"\bdon.?t contact us\b",
+        r"\bplease stop\b",
     ]
     for pattern in rejection_patterns:
         if re.search(pattern, msg_lower):
             return "REJECTION"
+
+    # 1b. CONTEXT-AWARE BARE NEGATIVES
+    # "no / nope / nah / not yet / not currently" should NOT auto-close.
+    # Their meaning depends on what the bot just asked.
+    _BARE_NEGATIVE = re.compile(
+        r"^\s*(no|nope|nah|not really|not yet|not currently|don.?t have one|we don.?t)\s*[\.\!\s]*$",
+        re.IGNORECASE
+    )
+    if _BARE_NEGATIVE.match(msg_lower):
+        last_bot = next((h["content"].lower() for h in reversed(history) if h["role"] == "agent"), "")
+        _MEETING_Q = [
+            "15 minute", "15-minute", "demo", "walkthrough", "quick call",
+            "make sense", "would a", "short discussion", "set one up", "book"
+        ]
+        _DISCOVERY_Q = [
+            "do you", "are you", "have you", "does your", "do your",
+            "are there", "currently perform", "rely on", "use any", "is ",
+            "would you say", "do you currently", "do you have"
+        ]
+        if any(sig in last_bot for sig in _MEETING_Q):
+            return "MEETING_DECLINED"
+        elif any(sig in last_bot for sig in _DISCOVERY_Q) or state == "DISCOVERY":
+            return "DISCOVERY_RESPONSE"
+        else:
+            return "REJECTION"  # No discovery/meeting context — treat as opt-out
 
     # 2. MEETING_REQUEST
     meeting_request_patterns = [
@@ -1352,6 +1371,16 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             res = "I'm sorry for the inconvenience. I will end the call now. Have a great day."
         else:
             res = "I'm sorry to bother you. Have a great day!"
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 1, "streamed": False}
+
+    # Graceful meeting decline — prospect said "no" to the meeting ask
+    if global_intent == "MEETING_DECLINED":
+        res = "Understood. If this ever becomes a priority, we'd be happy to reconnect. Have a great day!"
+        transition_state(session, "rejection")
+        session["finalized"] = True
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
         session_store.save(session_id, session)
