@@ -1332,7 +1332,8 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
             # Transition: INTRO → INDUSTRY_PITCH
             if session["state"] == "INTRO":
                 transition_state(session, "interest_confirmed")
-                logger.info("🚀 INTRO → INDUSTRY_PITCH (affirmative via transition_state)")            session_store.save(session_id, session)
+                logger.info("🚀 INTRO → INDUSTRY_PITCH (affirmative via transition_state)")
+                session_store.save(session_id, session)
             # Fall through to Tier 3 — system prompt now controls the pitch
         elif action == "scheduling":
             if session["state"] == "MEETING_ASK":
@@ -1340,7 +1341,8 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
                 logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (affirmative via transition_state)")
             else:
                 transition_state(session, "meeting_accepted")
-            session_store.save(session_id, session)        elif action == "set_online":
+            session_store.save(session_id, session)
+        elif action == "set_online":
             session["slots"]["meeting_format"] = "Online"
             transition_state(session, "meeting_accepted")
             session_store.save(session_id, session)
