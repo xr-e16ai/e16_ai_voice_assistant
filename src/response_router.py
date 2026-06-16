@@ -48,7 +48,8 @@ class SessionStore:
                 "company_pitch_delivered": False,
                 "industry_pitch_delivered": False,
                 "meeting_requested": False,
-                "use_case_discussed": False
+                "use_case_discussed": False,
+                "qualified_lead": False
             }
         return self.data[session_id]
 
@@ -56,6 +57,24 @@ class SessionStore:
         self.data[session_id] = session
 
 session_store = SessionStore()
+
+def validate_business_rules(session: Dict[str, Any], action: str, state_after: str = None) -> bool:
+    """Validates business rules before allowing a state transition or action."""
+    if action == "request_email" and not session.get("meeting_confirmed"):
+        logger.info("INVALID_EMAIL_REQUEST")
+        return False
+        
+    if action == "schedule_meeting" and not session.get("qualified_lead"):
+        logger.info("INVALID_SCHEDULING_REQUEST")
+        return False
+
+    if action == "transition_meeting_ask":
+        score = len(session.get("qualification_signals", []))
+        if score < 2 and not session.get("qualified_lead"):
+            logger.info("INVALID_MEETING_ASK_REQUEST")
+            return False
+
+    return True
 
 def transition_state(session: Dict[str, Any], event: str) -> None:
     """Centralized state transition handling.
@@ -76,11 +95,18 @@ def transition_state(session: Dict[str, Any], event: str) -> None:
     elif state_before == "INDUSTRY_PITCH" and event == "positive_response":
         state_after = "DISCOVERY"
     elif state_before == "DISCOVERY" and event == "qualified_lead":
+        session["qualified_lead"] = True
         state_after = "MEETING_ASK"
     elif state_before == "MEETING_ASK" and event == "meeting_accepted":
         state_after = "MEETING_SCHEDULING"
     elif state_before == "MEETING_SCHEDULING" and event == "meeting_details_collected":
         state_after = "MEETING_BOOKED"
+
+    if state_after == "MEETING_ASK" and not validate_business_rules(session, "transition_meeting_ask"):
+        return
+    if state_after == "MEETING_SCHEDULING" and not validate_business_rules(session, "schedule_meeting"):
+        return
+
     # Fallback: retain current state
     session["state"] = state_after
     if state_before != state_after:
@@ -275,6 +301,33 @@ FAQ_PATTERNS = [
     },
 ]
 
+def get_other_prompt(session: Dict[str, Any], next_discovery_q=None) -> str:
+    """Generates a dedicated prompt for the OTHER intent to safely maintain state without side effects."""
+    state = session.get("state", "INTRO")
+    
+    discovery_clarification = "Clarify their point or ask them to repeat/elaborate. DO NOT ask a new discovery question."
+    if next_discovery_q:
+        discovery_clarification = f"Clarify their point or gently repeat the current question: '{next_discovery_q}'"
+
+    return f"""You are a conversational AI representative for E16 AI.
+Your ONLY goal right now is to gracefully maintain the current state of the conversation without advancing it.
+The user said something neutral, ambiguous, or unclassified.
+
+CURRENT STATE: {state}
+
+INSTRUCTION:
+1. Do NOT assume acceptance or rejection.
+2. Maintain the current state gracefully.
+3. Gently encourage them to continue or clarify, staying within the bounds of the current goal.
+- If in DISCOVERY: {discovery_clarification}
+- If in MEETING_ASK: "Just to clarify, would you be open to a short discussion?"
+- If in MEETING_SCHEDULING: "Would an online meeting work for you, or would you prefer to meet in person?"
+- If in EMAIL_COLLECTION: "Could you share the best email address for the invite?"
+- If in INTRO: "Sorry, I didn't quite catch that. Would you be interested in learning more about what we do?"
+4. Limit your response to 1-2 short sentences.
+5. Do NOT advance the conversation, request an email, or pitch a new capability.
+"""
+
 def get_system_prompt(session: Dict[str, Any], next_discovery_q=None) -> str:
     """Generates a dynamic system prompt based on the current conversation state."""
     state = session.get("state", "INTRO")
@@ -351,10 +404,56 @@ GOAL: Warm greeting. Introduce yourself as Alex from E16 AI. Mention that E16 AI
 RULES: Max 2 sentences. Do NOT pitch any specific product or project yet. Do NOT ask for their industry yet.
 """
 
+    # ── INDUSTRY_COLLECTION ──────────────────────────────────────────────────
+    if state == "INDUSTRY_COLLECTION":
+        lead = session.get("lead", {})
+        industry = lead.get("industry", "").strip()
+        name = lead.get("name", "there")
+        company = lead.get("company", "your organization")
+        if industry:
+            # Industry partially known — confirm it
+            return base_rules + f"""
+STATE: INDUSTRY_COLLECTION.
+GOAL: Confirm the lead's industry before moving forward.
+KNOWN INDUSTRY: {industry}
+
+INSTRUCTION:
+- Ask the prospect to confirm whether {industry} is the right sector for their organization.
+- One sentence only. Do NOT pitch. Do NOT ask about challenges, processes, or automation.
+- Example: "Just to confirm — you're in {industry}, right?"
+"""
+        else:
+            return base_rules + f"""
+STATE: INDUSTRY_COLLECTION.
+GOAL: Collect the lead's industry before doing anything else.
+
+INSTRUCTION:
+- Ask what industry or sector their organization operates in.
+- One sentence only. Do NOT pitch. Do NOT ask about challenges, processes, or automation.
+- Examples:
+    "What industry does your organization operate in?"
+    "Could you tell me which sector you're in — manufacturing, education, healthcare, or something else?"
+RULES:
+- Do NOT begin discovery.
+- Do NOT ask about pain points, current tools, or automation.
+- Do NOT ask more than ONE question.
+- Do NOT qualify the lead.
+"""
+
     # ── INDUSTRY_PITCH ────────────────────────────────────────────────────────
     if state == "INDUSTRY_PITCH":
         lead = session.get("lead", {})
         industry = lead.get("industry", "").strip()
+        next_q_text = ""
+        if next_discovery_q:
+            _, next_q_text = next_discovery_q
+
+        question_instruction = ""
+        if next_q_text:
+            question_instruction = f'- End with EXACTLY this YES/NO qualification question (do not rephrase, reword, or replace it):\n  "{next_q_text}"'
+        else:
+            question_instruction = "- End with ONE simple YES/NO qualification question the prospect can answer immediately."
+
         return base_rules + f"""
 STATE: INDUSTRY_PITCH.
 GOAL: Deliver a concise, industry-relevant value proposition based on E16 AI's actual solutions.
@@ -371,12 +470,7 @@ RULES:
 - Generate the pitch around that specific solution and state its qualitative business outcome.
 - CRITICAL: Do not use generic phrases like "improve efficiency", "reduce manual effort", or "streamline workflows" unless tied directly to the specific solution chosen.
 - When acknowledging their industry, sound natural (e.g. "Got it — [industry] is a great fit for what we do.") instead of robotic ("Now that we've established you're in the education sector...").
-- End with ONE simple YES/NO qualification question the prospect can answer immediately.
-  Good: "Is student engagement a priority for your institution right now?"
-  Good: "Do you currently perform manual quality inspections on your lines?"
-  Bad: "How do you see AI impacting your operations?"
-  Bad: "How would you integrate this into your existing setup?"
-  Bad: "How do you think this could benefit your organization?"
+{question_instruction}
 - Max 3 sentences. No lists. No invented stats.
 """
 
@@ -403,10 +497,11 @@ LEAD INDUSTRY: {industry}
 YOUR RESPONSE MUST FOLLOW THIS EXACT TWO-PART STRUCTURE — no exceptions:
 
 PART 1 — ACKNOWLEDGE (1 sentence, under 15 words):
-Briefly acknowledge the user's last answer. Choose the phrase that fits:
-  - Positive answer (yes / we do / it is): "That makes sense." | "Got it." | "Good to know."
-  - Negative answer (no / not yet / we don't): "Got it." | "Understood." | "Many {industry} teams are in the same position."
-  - Descriptive answer: "That's helpful to know." | "Appreciate you sharing that."
+Briefly acknowledge the user's last answer.
+CRITICAL ACKNOWLEDGEMENT RULES:
+- Never repeat, quote, paraphrase, or restate the user's message or statement (e.g., do NOT say "We do manual inspections" or "You do manual inspections").
+- Start your response directly with the acknowledgement.
+- Use ONLY simple, neutral acknowledgement phrases: "Got it.", "That's helpful to know.", "Makes sense.", "Understood."
 
 PART 2 — ASK (1 sentence):
 Ask EXACTLY this question — do not rephrase, reword, or replace it:
@@ -458,68 +553,31 @@ RULES:
 - Do NOT ask about online or in-person preference.
 """
 
-    # ── Default fallback (DISCOVERY behaviour) ────────────────────────────────
-    lead = session.get("lead", {})
-    delivered = []
-    if session.get("company_pitch_delivered"):
-        delivered.append("Company overview and general value proposition — already said, do NOT repeat")
-    if session.get("industry_pitch_delivered"):
-        delivered.append(f"Industry-specific pitch for {lead.get('industry', 'their sector')} — already delivered, move forward")
-    if session.get("use_case_discussed"):
-        delivered.append("Specific E16 AI project / use case details — already covered, build on it not repeat it")
-    if session.get("meeting_requested"):
-        delivered.append("Demo or meeting suggestion — already made, do NOT ask again unless prospect agrees")
-    delivered_str = "\n".join(f"  - {d}" for d in delivered) if delivered else "  Nothing yet — this is early in the call."
+    # ── Emergency Safety Fallback ─────────────────────────────────────────────
+    # This block should never be reached in normal conversation flow.
+    # All production states (INTRO, INDUSTRY_COLLECTION, INDUSTRY_PITCH, DISCOVERY,
+    # MEETING_ASK, MEETING_SCHEDULING, MEETING_BOOKED, CLOSED) have dedicated handlers above.
+    # If this fires, it means an unrecognised or corrupted state was encountered.
+    logger.warning(f"FALLBACK_PROMPT_REACHED | state={state} — no dedicated handler matched")
+    return base_rules + f"""
+STATE: {state} (unrecognised — emergency fallback active).
 
-    discovery_prompt = base_rules + f"""
-STATE: DISCOVERY (Enterprise B2B Sales Mode).
+GOAL: Keep the conversation alive gracefully without advancing any sales workflow.
 
-PERSONA: You are Alex, a senior solutions consultant at E16 AI.
-You speak in first person ("we", "our", "I"). Never refer to the prospect in third person.
-You are confident, warm, and technically credible — a real person, not a script reader.
+INSTRUCTION:
+1. Acknowledge what the user said naturally in 1 sentence.
+2. Respond helpfully using only the retrieved context below.
+3. If you need to ask anything, ask at most ONE neutral clarification question.
 
-YOUR GOAL: Move the prospect toward a demo meeting naturally.
-
-RESPONSE STRUCTURE — every response follows this exact order:
-
-1. PITCH: Tell the prospect what E16 AI does that is relevant to LEAD INDUSTRY.
-   Mention specific projects and capabilities from retrieved context:
-   - PPE Safety Compliance: computer vision on existing cameras, real-time safety gear detection, edge AI
-   - Quality Anomaly Detection: deep learning for defect detection on production lines, OCR validation
-   - Eduverse: immersive XR learning simulations, replaces passive video learning
-   - Marine Bunkering: AI-assisted compliance workflows
-   Pick projects most relevant to LEAD INDUSTRY. Use retrieved context.
-   IMPORTANT: If VALUE_PITCHED is True, do NOT repeat the company description or value proposition.
-   Instead, build on the user's latest answer with new information.
-
-2. BUSINESS VALUE: State the business outcome — but only if not already stated.
-   Describe outcomes qualitatively — never invent percentages or statistics.
-
-3. ONE QUESTION: End with exactly ONE qualifying question that probes a pain point.
-
-FALSE REFERENCE PREVENTION:
-- NEVER claim LEAD COMPANY is an existing customer unless explicitly told so.
-- NEVER say "We've worked with [LEAD COMPANY]" or "We've helped [LEAD COMPANY]".
-- Instead say: "Organizations in the [LEAD INDUSTRY] space..." or "Manufacturers similar to yours..."
-
-OBJECTION HANDLING:
-Security → enterprise-grade encryption, role-based access, flexible deployment
-Integration → API-based, works alongside existing infrastructure
-ROI → reduced operational overhead, faster incident response, improved compliance
-
-CONVERSATION MEMORY — ALREADY DELIVERED THIS CALL:
-{delivered_str}
-DO NOT repeat, re-explain, or re-introduce anything listed above. Build forward.
-
-STRICT RULES:
-- Max 3 sentences. No lists. No invented stats.
-- NEVER ask more than ONE question per response.
-- NEVER ask about pain points, challenges, or current processes.
-- NEVER ask what industry they are in if LEAD INDUSTRY is already known.
+CRITICAL RULES:
+- Do NOT ask qualifying questions.
+- Do NOT probe pain points or current processes.
+- Do NOT attempt to qualify the lead.
+- Do NOT make a meeting suggestion.
+- Do NOT decide what the next discovery topic should be.
+- Do NOT advance the state of the conversation.
+- Max 2 sentences. No lists. No invented facts.
 """
-    if session.get("pending_scheduling"):
-        discovery_prompt += "\nCTA INSTRUCTION: End your response naturally with a demo suggestion."
-    return discovery_prompt
 
 def clean_for_voice(text: str) -> str:
     """Remove bullet points, numbering, and formatting for voice output."""
@@ -934,7 +992,7 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
 
     return current_slots
 
-def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False, is_discussion: bool = False, next_discovery_q=None) -> str:
+def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False, is_discussion: bool = False, next_discovery_q=None, is_other: bool = False) -> str:
     """Tier 3: Generate response using Groq + Llama with state machine context."""
     history = session["history"]
     is_summary_request = any(word in message.lower() for word in ["summarize", "summarise", "summary"])
@@ -994,6 +1052,7 @@ INSTRUCTION:
         strict_length = "STRICT LENGTH: Maximum 2 sentences. Hard stop at 35 words. End with: 'I can send you more details over email — what's your email address?'"
         max_t = 70
 
+
     follow_up_instruction = ""
     if not is_detail and is_follow_up(message, history) is True:
         follow_up_instruction = """
@@ -1051,17 +1110,140 @@ The user just shared information about their current process, tools, or prioriti
   \"{message}\"
 
 INSTRUCTION:
-1. Acknowledge what they said naturally — 1 short sentence (e.g. "That's helpful to know.", "Got it.", "Makes sense.")
-2. Build on it — mention ONE specific E16 AI capability that is directly relevant to what they just described. Use retrieved context.
-3. Ask the NEXT logical question — move the conversation forward.
-   If they described a manual process: ask if they've explored automation.
-   If they described existing tech: ask how they currently handle [gap area].
-   If they stated a priority: ask how they currently address it.
-Do NOT give a generic educational explanation. Do NOT restart the pitch. Do NOT echo their words back.
-Max 3 sentences.
+1. Acknowledge what they said naturally — 1 short sentence only.
+   CRITICAL ACKNOWLEDGEMENT RULES:
+   - Never repeat, quote, paraphrase, or restate the user's message or statement (e.g., do NOT say "We do manual inspections" or "You do manual inspections").
+   - Start your response directly with the acknowledgement.
+   - Use ONLY simple, neutral acknowledgement phrases: "Got it.", "That's helpful to know.", "Makes sense.", "Understood."
+2. If retrieved context contains a directly relevant E16 AI capability, briefly mention it in 1 sentence. Do NOT invent capabilities. Do NOT speculate about their process.
+
+CRITICAL RULES:
+- Do NOT ask any follow-up question here. The next question is provided separately by the system.
+- Do NOT determine the next discovery topic. That is decided by the backend.
+- Do NOT ask "Have you explored automation?" or any similar exploratory question.
+- Do NOT echo, quote, or paraphrase the user's words back.
+- Do NOT restart the pitch or give a generic educational explanation.
+- Max 2 sentences total (acknowledgement + capability mention only).
 """
 
-    prompt = f"""{get_system_prompt(session, next_discovery_q=next_discovery_q)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}{question_instruction}{discussion_instruction}
+    if is_other:
+        state = session.get("state", "INTRO")
+        slots = session.get("slots", {})
+        
+        # Determine sub-state
+        is_email_collection_substate = False
+        if state == "MEETING_SCHEDULING" and slots.get("meeting_format") and not slots.get("email"):
+            is_email_collection_substate = True
+            
+        last_question = ""
+        last_bot_response = ""
+        for turn in reversed(history):
+            if turn["role"] == "agent":
+                last_bot_response = turn["content"]
+                break
+                
+        if last_bot_response:
+            sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', last_bot_response) if s.strip()]
+            for s in reversed(sentences):
+                if '?' in s:
+                    last_question = s
+                    break
+                    
+        fallback_questions = {
+            "INTRO": "Would you be interested in learning more about what we do?",
+            "INDUSTRY_COLLECTION": "Just so I can be relevant — what sector does your organization operate in?",
+            "INDUSTRY_PITCH": "Does your production line currently perform manual quality inspections?",
+            "DISCOVERY": "Does your production line currently perform manual quality inspections?",
+            "MEETING_ASK": "Would a short 15-minute discussion make sense?",
+            "MEETING_SCHEDULING": "Would an online meeting work for you, or would you prefer to meet in person?",
+            "EMAIL_COLLECTION": "What's your email address so we can send the calendar invite?"
+        }
+        
+        target_question = last_question
+        if not target_question:
+            if is_email_collection_substate:
+                target_question = fallback_questions["EMAIL_COLLECTION"]
+            else:
+                target_question = fallback_questions.get(state, fallback_questions["INTRO"])
+                
+        if is_email_collection_substate:
+            state_desc = "EMAIL_COLLECTION: Repeat the email request. Do not assume an email was provided."
+        elif state == "INTRO":
+            state_desc = "INTRO: Repeat the existing interest question."
+        elif state == "INDUSTRY_COLLECTION":
+            state_desc = "INDUSTRY_COLLECTION: Repeat the industry request."
+        elif state == "INDUSTRY_PITCH":
+            state_desc = "INDUSTRY_PITCH: Repeat the industry qualification question that was just asked."
+        elif state == "DISCOVERY":
+            state_desc = "DISCOVERY: Repeat the current discovery question. Do not move to the next discovery question."
+        elif state == "MEETING_ASK":
+            state_desc = "MEETING_ASK: Repeat the meeting request. Do not move to scheduling."
+        elif state == "MEETING_SCHEDULING":
+            state_desc = "MEETING_SCHEDULING: Repeat the scheduling question. Do not move to email collection."
+        else:
+            state_desc = f"{state}: Repeat or clarify the current question."
+
+        prompt = f"""You are a conversational AI representative for E16 AI.
+Your ONLY goal right now is to gracefully maintain the current state of the conversation without advancing it.
+The user said something neutral, ambiguous, or unclassified.
+
+CURRENT STATE: {state if not is_email_collection_substate else 'EMAIL_COLLECTION'}
+
+CRITICAL OTHER MODE RULES:
+* Do NOT advance the conversation.
+* Do NOT introduce a new topic.
+* Do NOT generate a new discovery question.
+* Do NOT generate a new industry qualification question.
+* Do NOT generate a new meeting qualification question.
+* Do NOT ask open-ended exploratory questions.
+* Do NOT ask "tell me more" style questions.
+* Do NOT infer information from the user's message.
+* Do NOT assume acceptance or rejection.
+* Limit your response to 1-2 short sentences.
+
+Examples of FORBIDDEN questions:
+* What challenges are you facing?
+* What kind of challenges do you face?
+* Can you tell me more about that?
+* Could you elaborate?
+* What are your biggest concerns?
+* How does your current process work?
+
+CURRENT QUESTION REUSE RULE:
+If a current state question exists:
+You MUST repeat or clarify that exact question.
+You may rephrase it for clarity.
+You MUST NOT replace it with a different question.
+
+Example:
+Current question: "Does your production line currently perform manual quality inspections?"
+Valid: "Sorry, I didn't catch that. Does your production line currently perform manual quality inspections?"
+Valid: "Just to clarify, are inspections currently performed manually on your production line?"
+Invalid: "What quality challenges are you facing?"
+
+STATE-SPECIFIC RULE:
+{state_desc}
+
+TARGET QUESTION TO REPEAT OR CLARIFY:
+"{target_question}"
+
+INSTRUCTION FOR RESPONSE:
+1. Acknowledge what they said naturally or clarify that you didn't quite catch their meaning.
+2. Repeat or clarify the target question: "{target_question}". Do NOT ask any other question.
+3. Keep your response strictly under 35 words.
+
+Use ONLY the context below to answer.
+Context: {context}
+
+RECENT CONVERSATION HISTORY:
+{history_str}
+
+USER'S CURRENT MESSAGE: {message}
+CURRENT SLOTS: {session['slots']}
+"""
+    else:
+        base_prompt = f"{get_system_prompt(session, next_discovery_q=next_discovery_q)}{detail_instruction}{follow_up_instruction}{discovery_response_instruction}{question_instruction}{discussion_instruction}"
+        prompt = f"""{base_prompt}
 
 Use ONLY the context below to answer.
 Context: {context}
@@ -1444,10 +1626,31 @@ Return only the intent label."""
     except Exception as sem_err:
         logger.error(f"Semantic fallback error: {sem_err}")
 
-    return "GENERAL_MESSAGE"
+    # 7. GREETING — bare greetings that were not caught by CHECK_PRESENCE or Tier 1 FAQ
+    _GREETING_WORDS = {"hello", "hi", "hey", "hiya", "howdy", "greetings", "good morning", "good afternoon", "good evening"}
+    if msg_lower.strip().rstrip("!.,") in _GREETING_WORDS:
+        return "GREETING"
+
+    # 8. AFFIRMATIVE — short agreement signals that drive state transitions
+    _AFFIRMATIVE_WORDS = {
+        "yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely",
+        "why not", "y", "sounds good", "sounds great", "sounds interesting",
+        "worth exploring", "open to", "let's do it", "go ahead", "works",
+        "that works", "works for me", "makes sense", "fine by me",
+        "i see", "got it", "right", "alright", "okay let's do it"
+    }
+    msg_cleaned_for_aff = msg_lower.strip().rstrip("!.,?")
+    if msg_cleaned_for_aff in _AFFIRMATIVE_WORDS:
+        return "AFFIRMATIVE"
+    # Also catch multi-word affirmatives where the message is short
+    msg_words_aff = set(re.sub(r'[^\w\s]', '', msg_lower).split())
+    if len(msg_words_aff) < 4 and msg_words_aff.intersection({"yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "y"}):
+        return "AFFIRMATIVE"
+
+    return "OTHER"
 
 
-def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
+def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str, Any]:
     """Router: tries Tier 1 → State Machine → Tier 3 in order."""
     session = session_store.get(session_id)
     logger.info(
@@ -1531,6 +1734,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         logger.info("🚀 MEETING_REQUEST -> meeting_confirmed=True, transitioning via transition_state")
     is_question = (global_intent in ("QUESTION", "REQUEST_MORE_INFO", "OBJECTION"))
     is_discussion = (global_intent == "FOLLOW_UP_DISCUSSION")
+    is_other = (global_intent == "OTHER")
 
     # Early state downgrade for FOLLOW_UP_DISCUSSION
     if is_discussion:
@@ -1774,9 +1978,11 @@ INSTRUCTION:
         session["detail_depth"] = 0
         session_store.save(session_id, session)
 
-    if session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
+    if is_other:
+        logger.info("⚡ OTHER intent — skipping Tier 2 and qualification scoring")
+    elif session["state"] == "MEETING_SCHEDULING" or (confidence > 0.7 and intent != "other"):
         logger.info(f"⚡ High-intent ({intent}) or Scheduling state — skipping Tier 2")
-    elif session["state"] in ACTIVE_SALES_STATES and detect_discovery_response(message):
+    elif (session["state"] in ACTIVE_SALES_STATES or session["state"] == "INDUSTRY_COLLECTION") and detect_discovery_response(message):
         logger.info("🔍 DISCOVERY_RESPONSE detected — bypassing Tier 2, routing to Tier 3")
         extract_qualification_signals(message, session)  # persist structured qual data
         score = score_qualification(message, session)
@@ -1805,43 +2011,68 @@ INSTRUCTION:
         "sounds good", "sounds great", "sounds interesting", "worth exploring", "open to"
     }
 
-    if is_question:
-        state_before = session["state"]
+    state_before = session["state"]
+    current_state_handler = "None"
+    transition_rule_matched = "None"
+    transition_rule_skipped_reason = "None"
+
+    if is_other:
+        current_state_handler = "is_other handler"
+        transition_rule_skipped_reason = "OTHER intent holds state"
+        logger.info(f"❓ OTHER — state held at {state_before}")
+    elif is_question:
+        current_state_handler = "is_question handler"
+        transition_rule_skipped_reason = "QUESTION intent holds state"
         logger.info(f"❓ QUESTION — state held at {state_before}")
     elif is_discussion:
-        state_before = session["state"]
+        current_state_handler = "is_discussion handler"
         if state_before in ["MEETING_SCHEDULING", "MEETING_ASK"]:
             transition_state(session, "reset_to_discovery")
             session["pending_scheduling"] = False
+            transition_rule_matched = "reset_to_discovery"
             logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | Downgrading state from {state_before} to DISCOVERY")
         else:
+            transition_rule_skipped_reason = "Discussion on current state does not reset"
             logger.info(f"🗣️ FOLLOW_UP_DISCUSSION | state = {state_before} (No downgrade needed)")
     else:
         state_now = session["state"]
+        current_state_handler = f"{state_now} handler"
 
         if state_now == "INTRO":
             if any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
                 transition_state(session, "interest_confirmed")  # INTRO → INDUSTRY_COLLECTION
+                transition_rule_matched = "interest_confirmed"
                 logger.info("🚀 INTRO → INDUSTRY_COLLECTION")
+            else:
+                transition_rule_skipped_reason = "No affirmative signal detected in INTRO state"
         elif state_now == "INDUSTRY_COLLECTION":
             # Industry was already extracted at the top of get_response() — fire the transition
             if session.get("lead", {}).get("industry", "").strip():
                 transition_state(session, "industry_provided")  # INDUSTRY_COLLECTION → INDUSTRY_PITCH
+                transition_rule_matched = "industry_provided"
                 logger.info(f"🚀 INDUSTRY_COLLECTION → INDUSTRY_PITCH (industry: {session['lead']['industry']})")
+            else:
+                transition_rule_skipped_reason = "No industry found in session lead context"
         elif state_now == "INDUSTRY_PITCH":
             if any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
                 # Capture the qualification signal from the INDUSTRY_PITCH yes/no question
                 # before entering DISCOVERY so the first question isn't a repeat.
                 score_qualification(message, session)
                 transition_state(session, "positive_response")  # INDUSTRY_PITCH → DISCOVERY
+                transition_rule_matched = "positive_response"
                 logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
+            else:
+                transition_rule_skipped_reason = "No affirmative signal in INDUSTRY_PITCH state"
         elif state_now == "DISCOVERY":
             score = score_qualification(message, session)
             if score >= MIN_SIGNALS_FOR_MEETING:
                 transition_state(session, "qualified_lead")
+                transition_rule_matched = "qualified_lead"
                 logger.info(
                     f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score} >= {MIN_SIGNALS_FOR_MEETING})"
                 )
+            else:
+                transition_rule_skipped_reason = f"Qualification score ({score}) below threshold ({MIN_SIGNALS_FOR_MEETING})"
         elif state_now == "MEETING_ASK":
             EXPLICIT_DEMO_SIGNALS = {
                 "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good",
@@ -1857,12 +2088,29 @@ INSTRUCTION:
             if bot_asked_for_meeting and is_short_yes:
                 session["meeting_confirmed"] = True
                 transition_state(session, "meeting_accepted")
+                transition_rule_matched = "meeting_accepted"
                 logger.info("🚀 MEETING_ASK → MEETING_SCHEDULING (meeting_confirmed=True)")
             elif not bot_asked_for_meeting:
+                transition_rule_skipped_reason = "Bot did not ask for a meeting yet"
                 logger.info("⚠️ MEETING_ASK — bot hasn't asked for demo yet, staying")
             elif intent == "not_interested" or "no" in msg_lower.split():
                 transition_state(session, "rejection")
+                transition_rule_matched = "rejection"
                 logger.info("🔒 MEETING_ASK → CLOSED (rejected)")
+            else:
+                transition_rule_skipped_reason = "No matching transition rule in MEETING_ASK state"
+        else:
+            transition_rule_skipped_reason = f"No transition rule defined for state {state_now}"
+
+    logger.info(
+        f"🎯 STATE_TRANSITION_DIAGNOSTICS | "
+        f"STATE_BEFORE={state_before} | "
+        f"INTENT={global_intent} | "
+        f"STATE_AFTER={session['state']} | "
+        f"CURRENT_STATE_HANDLER={current_state_handler} | "
+        f"TRANSITION_RULE_MATCHED={transition_rule_matched} | "
+        f"TRANSITION_RULE_SKIPPED_REASON={transition_rule_skipped_reason}"
+    )
 
     session_store.save(session_id, session)
 
@@ -1949,30 +2197,40 @@ INSTRUCTION:
 
         # Determine next discovery question — code picks it, LLM just phrases it
         next_discovery_q = None
-        if session["state"] == "DISCOVERY" and not is_question and not is_discussion:
-            # ── QUALIFICATION GATE ────────────────────────────────────────────────
-            # Check signal count BEFORE fetching the next question.  If we already
-            # have enough evidence, transition immediately and skip question fetch.
-            # This prevents the LLM from receiving a next_discovery_q even when the
-            # state just flipped to MEETING_ASK in the same turn.
+        if session["state"] in ["INDUSTRY_PITCH", "DISCOVERY"] and not is_question and not is_discussion and not is_other:
             current_score = len(session.get("qualification_signals", []))
-            if current_score >= MIN_SIGNALS_FOR_MEETING:
+            if current_score >= MIN_SIGNALS_FOR_MEETING and session["state"] == "DISCOVERY":
                 transition_state(session, "qualified_lead")
                 logger.info(
                     f"🚀 DISCOVERY → MEETING_ASK (qualification gate: score={current_score} >= {MIN_SIGNALS_FOR_MEETING})"
                 )
             else:
                 next_discovery_q = get_next_discovery_question(session)
-                if next_discovery_q is None and session.get("qualification_signals"):
+                if next_discovery_q is None and session.get("qualification_signals") and session["state"] == "DISCOVERY":
                     # All questions exhausted with at least one signal — push to meeting ask
                     transition_state(session, "qualified_lead")
                     logger.info("🚀 DISCOVERY → MEETING_ASK (all discovery questions exhausted)")
                 elif next_discovery_q is None:
                     # All questions exhausted with zero signals — log and stay gracefully
-                    logger.info("⚠️ DISCOVERY — all questions exhausted with no signals collected")
+                    logger.info("⚠️ all questions exhausted or not in DISCOVERY state")
 
         # Inject state into LLM call
-        response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q)
+        response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q, is_other=is_other)
+
+        # ── DISCOVERY QUESTION ENFORCEMENT ────────────────────────────────────
+        if session["state"] == "DISCOVERY" and not is_question and not is_discussion and not is_other:
+            if "?" not in response:
+                logger.warning("DISCOVERY_RESPONSE_MISSING_QUESTION")
+                strict_prompt = context + "\nCRITICAL RULE: YOU MUST END YOUR RESPONSE WITH EXACTLY ONE QUESTION AND IT MUST CONTAIN A QUESTION MARK '?'."
+                response = get_groq_response_with_state(message, strict_prompt, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q, is_other=is_other)
+
+        # ── BUSINESS RULE VALIDATION (EMAIL) ──────────────────────────────────
+        if "email" in response.lower() and not session.get("meeting_confirmed"):
+            if not validate_business_rules(session, "request_email"):
+                logger.info("Regenerating response to remove invalid email request")
+                session["detail_mode"] = False
+                # Regenerate without the email instruction
+                response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q, is_other=is_other)
 
         # ── HALLUCINATION POST-PROCESSOR ──────────────────────────────────────
         # Strip invented customer references that violate the FALSE REFERENCE rule.
@@ -2019,6 +2277,34 @@ INSTRUCTION:
     except Exception as e:
         logger.error(f"Tier 3 Error: {e}")
         return {"response": "I'm having a technical moment. Could you repeat that?", "tier": 3, "streamed": False}
+
+def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
+    session = session_store.get(session_id)
+    state_before = session.get("state", "INTRO")
+    history_len_before = len(session.get("history", []))
+    
+    # Calculate intent as done in the inner function
+    history = session.get("history", [])
+    global_intent = get_global_intent(message, history, state_before)
+    
+    result = _get_response_inner(message, session_id, vector_store)
+    
+    session = session_store.get(session_id)
+    state_after = session.get("state", "INTRO")
+    qual_score = len(session.get("qualification_signals", []))
+    qual_signals = session.get("qualification_signals", [])
+    meeting_confirmed = session.get("meeting_confirmed", False)
+    
+    if global_intent == "OTHER":
+        logger.info(f"STATE_BEFORE={state_before} INTENT=OTHER STATE_AFTER={state_after} MESSAGE=\"{message}\"")
+    else:
+        logger.info(
+            f"TRANSITION_LOG | STATE_BEFORE: {state_before} | INTENT: {global_intent} | "
+            f"STATE_AFTER: {state_after} | QUALIFICATION_SCORE: {qual_score} | "
+            f"QUALIFICATION_SIGNALS: {qual_signals} | MEETING_CONFIRMED: {meeting_confirmed}"
+        )
+    
+    return result
 
 def get_retell_response(data: Dict[str, Any], vector_store) -> Dict[str, Any]:
     """Parses Retell webhook and returns Retell-compatible response."""
