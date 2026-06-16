@@ -673,6 +673,15 @@ def detect_question_intent(message: str) -> bool:
         return True
         
     QUESTION_PATTERNS = [
+        r"\bi\s+(want|wanna)\s+to?\s+know\s+about\b",
+        r"\btell me about\b",
+        r"\bwhat does e16 do\b",
+        r"\bwhat (exactly\s+)?does e16 do\b",
+        r"\bwhat solutions do you (offer|provide)\b",
+        r"\bwhat exactly is e16\b",
+        r"\bwho is e16\b",
+        r"\bcan you explain your\b",
+        r"\bexplain your solutions\b",
         r"\btell me more\b",
         r"\bi want to know more\b",
         r"\bi wanna know more\b",
@@ -1590,6 +1599,15 @@ Return only the intent label."""
 
     # 4. REQUEST_MORE_INFO
     more_info_patterns = [
+        r"\bi\s+(want|wanna)\s+to?\s+know\s+about\b",
+        r"\btell me about\b",
+        r"\bwhat does e16 do\b",
+        r"\bwhat (exactly\s+)?does e16 do\b",
+        r"\bwhat solutions do you (offer|provide)\b",
+        r"\bwhat exactly is e16\b",
+        r"\bwho is e16\b",
+        r"\bcan you explain your\b",
+        r"\bexplain your solutions\b",
         r"\btell me more\b",
         r"\bi want to know more\b",
         r"\bi wanna know more\b",
@@ -2167,12 +2185,15 @@ INSTRUCTION:
             else:
                 resume_q = "Shall I go ahead and confirm the booking?"
 
+            lead_industry = session.get("lead", {}).get("industry", "your sector")
             _interrupt_prompt = (
-                f"You are Alex from E16 AI.\n"
+                f"You are Alex, a senior solutions consultant from E16 AI.\n"
+                f"The lead is in the {lead_industry} sector. Use this retrieved context to answer their question:\n"
+                f"\"\"\"\n{context}\n\"\"\"\n\n"
                 f"The prospect is scheduling a meeting and just asked: \"{message}\"\n"
-                f"Answer their question warmly and directly in 1 sentence.\n"
+                f"Answer their question warmly and directly using the retrieved context above. If the context does not contain enough information, provide a brief high-level explanation of E16 AI as an enterprise AI/XR solutions company.\n"
                 f"Then, without asking for extra detail, say: \"{resume_q}\"\n"
-                f"Rules: max 2 sentences. Do NOT ask for personal details in your answer."
+                f"Rules: max 2 sentences. Do NOT ask for personal details. Never echo or repeat the user's question verbatim."
             )
             res = _fast_groq_call(_interrupt_prompt, max_tokens=80)
             logger.info(
