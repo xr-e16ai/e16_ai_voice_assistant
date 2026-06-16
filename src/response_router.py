@@ -1736,6 +1736,11 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     is_discussion = (global_intent == "FOLLOW_UP_DISCUSSION")
     is_other = (global_intent == "OTHER")
 
+    # If we are in INDUSTRY_COLLECTION and successfully extracted the industry, 
+    # override OTHER intent to allow transition to INDUSTRY_PITCH
+    if session["state"] == "INDUSTRY_COLLECTION" and session.get("lead", {}).get("industry", "").strip():
+        is_other = False
+
     # Early state downgrade for FOLLOW_UP_DISCUSSION
     if is_discussion:
         state_before = session["state"]
