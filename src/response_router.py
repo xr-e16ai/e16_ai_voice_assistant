@@ -859,7 +859,14 @@ def score_qualification(message: str, session: Dict[str, Any]) -> int:
     msg_lower = message.lower().strip()
     signals: List[str] = session.setdefault("qualification_signals", [])
     history = session.get("history", [])
-    last_bot = next((h["content"].lower() for h in reversed(history) if h["role"] == "agent"), "")
+    last_bot_full = next((h["content"].lower() for h in reversed(history) if h["role"] == "agent"), "")
+
+    # Narrow bot-context to the last question sentence only.
+    # Using the full message lets pitch/product-description keywords (e.g. "PPE safety
+    # compliance" in an INDUSTRY_PITCH) contaminate the affirmative-context rules for
+    # unrelated signals — a single "Yeah." would score both manual_process AND safety_priority.
+    _sentences = re.split(r'(?<=[.!?])\s+', last_bot_full)
+    last_bot = next((s for s in reversed(_sentences) if '?' in s), last_bot_full)
 
     for msg_pattern, bot_pattern, signal_name in _SIGNAL_RULES:
         if signal_name in signals:
