@@ -124,7 +124,16 @@ INTENT_EXAMPLES = {
     "discovery": [
         "tell me more", "explain that", "give me details", "how does it work",
         "what projects have you done", "tell me about eduverse", "how do you help"
-    ]
+    ],
+    "question": [
+        "how does that work", "what does that mean", "can you explain", "what is that",
+        "how does your solution help", "what exactly do you do", "where are you based",
+        "how much does it cost", "what industries do you serve", "who are your clients"
+    ],
+    "meeting_accepted": [
+        "online", "virtual", "zoom", "teams", "in person", "remote", "let's do it online",
+        "an online meeting works", "sure online is fine", "i prefer virtual", "video call works"
+    ],
 }
 
 class IntentClassifier:
@@ -762,7 +771,7 @@ def detect_discovery_response(message: str) -> bool:
         r"\b(already|currently) (have|using|deployed|set up|running|implemented)\b",
         r"\bwe (installed|bought|purchased|integrated|built|developed)\b",
         # Priorities / challenges stated as facts
-        r"\b(quality|safety|compliance|efficiency|productivity|cost|accuracy|speed|waste|downtime) is (a |our |top |main |key |high )?priority\b",
+        r"\b(quality|safety|compliance|efficiency|productivity|cost|accuracy|speed|waste|downtime)(?:\s+\w+){0,2}\s+is\s+(?:\w+\s+){0,2}priority\b",
         r"\bthat('?s| is) (a |our |top |main )?(priority|challenge|problem|issue|pain point|concern)\b",
         r"\b(we|our company|our team) (struggle|face|deal with|experience|encounter|have)\b.*(issue|problem|challenge|gap|bottleneck)\b",
         # Process descriptions
@@ -1537,7 +1546,8 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
             "yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "why not", "sounds good", 
             "let's do it", "go ahead", "schedule it", "book a meeting", 
             "i'd be interested", "let's set something up",
-            "works", "that works", "works for me", "makes sense", "sounds reasonable", "fine by me", "okay let's do it"
+            "works", "that works", "works for me", "makes sense", "sounds reasonable", "fine by me", "okay let's do it",
+            "online", "virtual", "zoom", "teams", "in person", "remote", "offline", "google meet"
         }
         if len(message.split()) <= 4 and any(s in msg_lower for s in EXPLICIT_DEMO_SIGNALS):
             explicit_request = True
@@ -1664,6 +1674,75 @@ Return only the intent label."""
     msg_words_aff = set(re.sub(r'[^\w\s]', '', msg_lower).split())
     if len(msg_words_aff) < 4 and msg_words_aff.intersection({"yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "y"}):
         return "AFFIRMATIVE"
+
+    # ── SEMANTIC RESCUE LAYER ────────────────────────────────────────────────
+    # Fires ONLY when every rule-based check above has failed (we are about to
+    # return OTHER).  The rescue is restricted to active sales states so it does
+    # not interfere with the lightweight INTRO / CLOSED flows.
+    # It can NEVER override a deterministic result — this block is only reached
+    # when the intent is still undecided (implicitly OTHER).
+    _RESCUE_STATES = {
+        "INDUSTRY_COLLECTION", "INDUSTRY_PITCH",
+        "DISCOVERY", "MEETING_ASK", "MEETING_SCHEDULING",
+    }
+    # Intents that rule-based logic already set — rescue must not touch these.
+    # (This block is unreachable for those because we returned early above, but
+    # the guard is kept for clarity and future safety.)
+    _RESCUE_PROTECTED = {
+        "GREETING", "AFFIRMATIVE", "REJECTION", "MEETING_DECLINED",
+        "DISCOVERY_RESPONSE", "QUESTION", "REQUEST_MORE_INFO",
+        "MEETING_REQUEST", "CHECK_PRESENCE", "FOLLOW_UP_DISCUSSION",
+    }
+    if state in _RESCUE_STATES:
+        try:
+            _sem = intent_classifier.detect(message)
+            _sem_intent = _sem.get("intent", "other")
+            _sem_conf   = _sem.get("confidence", 0.0)
+
+            # --- discovery / fact-sharing → DISCOVERY_RESPONSE ---
+            # Use a lower threshold inside INDUSTRY_PITCH/DISCOVERY because the
+            # user is clearly answering a qualification question.
+            _disc_threshold = 0.70 if state in ("INDUSTRY_PITCH", "DISCOVERY") else 0.78
+            if _sem_intent == "discovery" and _sem_conf >= _disc_threshold:
+                logger.info(
+                    f"🔀 SEMANTIC_RESCUE | semantic=discovery | conf={_sem_conf:.3f} | "
+                    f"promoted_to=DISCOVERY_RESPONSE | state={state}"
+                )
+                return "DISCOVERY_RESPONSE"
+
+            # --- question → QUESTION ---
+            if _sem_intent == "question" and _sem_conf >= 0.72:
+                logger.info(
+                    f"🔀 SEMANTIC_RESCUE | semantic=question | conf={_sem_conf:.3f} | "
+                    f"promoted_to=QUESTION | state={state}"
+                )
+                return "QUESTION"
+
+            # --- meeting acceptance / format preference → MEETING_REQUEST ---
+            # Only promote inside MEETING_ASK where the bot has literally just
+            # asked for a format preference (online / in-person / zoom …).
+            if _sem_intent == "meeting_accepted" and state == "MEETING_ASK" and _sem_conf >= 0.68:
+                logger.info(
+                    f"🔀 SEMANTIC_RESCUE | semantic=meeting_accepted | conf={_sem_conf:.3f} | "
+                    f"promoted_to=MEETING_REQUEST | state={state}"
+                )
+                return "MEETING_REQUEST"
+
+            # --- explicit schedule intent (high-confidence only) ---
+            if _sem_intent == "schedule_meeting" and _sem_conf >= 0.82:
+                logger.info(
+                    f"🔀 SEMANTIC_RESCUE | semantic=schedule_meeting | conf={_sem_conf:.3f} | "
+                    f"promoted_to=MEETING_REQUEST | state={state}"
+                )
+                return "MEETING_REQUEST"
+
+            # Rescue evaluated but nothing matched — log and fall through
+            logger.info(
+                f"⏭️  SEMANTIC_RESCUE_SKIPPED | semantic={_sem_intent} | "
+                f"conf={_sem_conf:.3f} | state={state}"
+            )
+        except Exception as _rescue_err:
+            logger.error(f"⚠️ Semantic rescue error: {_rescue_err}")
 
     return "OTHER"
 
@@ -2077,7 +2156,7 @@ INSTRUCTION:
             else:
                 transition_rule_skipped_reason = "No industry found in session lead context"
         elif state_now == "INDUSTRY_PITCH":
-            if any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
+            if global_intent in ("AFFIRMATIVE", "DISCOVERY_RESPONSE") or any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
                 # Capture the qualification signal from the INDUSTRY_PITCH yes/no question
                 # before entering DISCOVERY so the first question isn't a repeat.
                 score_qualification(message, session)
@@ -2085,7 +2164,7 @@ INSTRUCTION:
                 transition_rule_matched = "positive_response"
                 logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
             else:
-                transition_rule_skipped_reason = "No affirmative signal in INDUSTRY_PITCH state"
+                transition_rule_skipped_reason = "No affirmative or discovery signal in INDUSTRY_PITCH state"
         elif state_now == "DISCOVERY":
             score = score_qualification(message, session)
             if score >= MIN_SIGNALS_FOR_MEETING:
@@ -2101,7 +2180,8 @@ INSTRUCTION:
                 "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good",
                 "let's do it", "go ahead", "why not", "schedule it", "book a meeting",
                 "i'd be interested", "let's set something up",
-                "works", "that works", "works for me", "makes sense", "sounds reasonable", "fine by me", "okay let's do it"
+                "works", "that works", "works for me", "makes sense", "sounds reasonable", "fine by me", "okay let's do it",
+                "online", "virtual", "zoom", "teams", "in person", "remote", "offline", "google meet"
             }
             last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
             last_bot = last_bot_entry["content"].lower() if last_bot_entry else ""
@@ -2215,7 +2295,7 @@ INSTRUCTION:
                 fmt = slots.get("meeting_format", "Online")
                 email = slots.get("email")
                 res = f"Perfect! We'll send a {fmt.lower()} meeting invite to {email} shortly. Our team will confirm the time. Have a great day!"
-                transition_state(session, "rejection")
+                transition_state(session, "meeting_details_collected")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
             session_store.save(session_id, session)
