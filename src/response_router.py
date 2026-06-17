@@ -38,7 +38,7 @@ class SessionStore:
                     "phone": "",
                     "stack": ""  # will be filled during conversation
                 },
-                "slots": {"email": None, "meeting_format": None},
+                "slots": {"email": None, "meeting_format": None, "contact_name": None},
                 "pending_scheduling": False,
                 "used_chunks": [],
                 "finalized": False,
@@ -844,6 +844,8 @@ _SIGNAL_RULES = [
     (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bengag\b|\bstudent\b", "engagement_priority"),
     (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\btraining\b|\bpractical\b|\bhands.on\b", "training_challenge"),
     (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"no.{0,15}(ai|automation|computer vision)|haven.?t.{0,15}(implemented|deployed)\b", "no_automation"),
+    # Bare "no/not yet" after a bot question about AI tools → user hasn't adopted automation
+    (r"^\s*(no|nope|nah|not yet|not really|haven.?t|we haven.?t|we don.?t|not currently|never|not explored)[\.\!\s]*$", r"\b(ai|computer vision|automation|explore|tool|technology|system)\b", "no_automation"),
     # "it's a priority / challenge" without naming the topic — inherit from bot context
     (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bquality\b|\bdefect\b", "quality_priority"),
     (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bsafety\b|\bppe\b", "safety_priority"),
@@ -1010,6 +1012,20 @@ def extract_slots(message: str, current_slots: Dict[str, Any], force_disable_fal
 
     return current_slots
 
+
+def extract_contact_name(message: str) -> Optional[str]:
+    """Extract a full name spoken in response to 'Could you please spell your full name?'"""
+    msg = message.strip().rstrip(".!?,")
+    for prefix in ("my name is", "it's", "it is", "i'm", "i am", "name is", "that's", "this is", "spelled"):
+        if msg.lower().startswith(prefix):
+            msg = msg[len(prefix):].strip().rstrip(".!?,")
+            break
+    words = msg.split()
+    if 1 <= len(words) <= 5 and all(re.match(r"^[a-zA-Z\-'\.]+$", w) for w in words):
+        return msg
+    return None
+
+
 def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False, is_discussion: bool = False, next_discovery_q=None, is_other: bool = False) -> str:
     """Tier 3: Generate response using Groq + Llama with state machine context."""
     history = session["history"]
@@ -1152,6 +1168,9 @@ CRITICAL RULES:
         is_email_collection_substate = False
         if state == "MEETING_SCHEDULING" and slots.get("meeting_format") and not slots.get("email"):
             is_email_collection_substate = True
+        is_name_collection_substate = False
+        if state == "MEETING_SCHEDULING" and slots.get("email") and not slots.get("contact_name"):
+            is_name_collection_substate = True
             
         last_question = ""
         last_bot_response = ""
@@ -1174,17 +1193,22 @@ CRITICAL RULES:
             "DISCOVERY": "Does your production line currently perform manual quality inspections?",
             "MEETING_ASK": "Would a short 15-minute discussion make sense?",
             "MEETING_SCHEDULING": "Would an online meeting work for you, or would you prefer to meet in person?",
-            "EMAIL_COLLECTION": "What's your email address so we can send the calendar invite?"
+            "EMAIL_COLLECTION": "What's your email address so we can send the calendar invite?",
+            "NAME_COLLECTION": "Could you please spell your full name for the invite?"
         }
-        
+
         target_question = last_question
         if not target_question:
-            if is_email_collection_substate:
+            if is_name_collection_substate:
+                target_question = fallback_questions["NAME_COLLECTION"]
+            elif is_email_collection_substate:
                 target_question = fallback_questions["EMAIL_COLLECTION"]
             else:
                 target_question = fallback_questions.get(state, fallback_questions["INTRO"])
-                
-        if is_email_collection_substate:
+
+        if is_name_collection_substate:
+            state_desc = "NAME_COLLECTION: Repeat the name request. Do not assume a name was provided."
+        elif is_email_collection_substate:
             state_desc = "EMAIL_COLLECTION: Repeat the email request. Do not assume an email was provided."
         elif state == "INTRO":
             state_desc = "INTRO: Repeat the existing interest question."
@@ -1205,7 +1229,7 @@ CRITICAL RULES:
 Your ONLY goal right now is to gracefully maintain the current state of the conversation without advancing it.
 The user said something neutral, ambiguous, or unclassified.
 
-CURRENT STATE: {state if not is_email_collection_substate else 'EMAIL_COLLECTION'}
+CURRENT STATE: {('NAME_COLLECTION' if is_name_collection_substate else 'EMAIL_COLLECTION') if (is_name_collection_substate or is_email_collection_substate) else state}
 
 CRITICAL OTHER MODE RULES:
 * Do NOT advance the conversation.
@@ -1759,21 +1783,98 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     history = session["history"]
     msg_lower = message.lower().strip()
 
-    # Dynamic industry extraction from user message
-    if not session.get("lead", {}).get("industry", "").strip():
-        message_clean = msg_lower.strip()
-        if "manufactur" in message_clean or "industrial" in message_clean or "factory" in message_clean or "production line" in message_clean:
-            session["lead"]["industry"] = "Manufacturing"
-            logger.info("🏭 Dynamically detected industry: Manufacturing")
-        elif any(w in message_clean for w in ["education", "school", "university", "college", "learning", "student", "teacher", "academic"]):
-            session["lead"]["industry"] = "Education"
-            logger.info("🎓 Dynamically detected industry: Education")
-        elif any(w in message_clean for w in ["healthcare", "hospital", "medical", "clinic", "doctor", "nurse"]):
-            session["lead"]["industry"] = "Healthcare"
-            logger.info("🏥 Dynamically detected industry: Healthcare")
+    # ── GLOBAL INDUSTRY EXTRACTION ─────────────────────────────────────────────
+    words_count = len(message.split())
+    context_update = False
+    
+    _INDUSTRY_KEYWORDS = {
+        "Manufacturing": ["manufactur", "industrial", "factory", "production line"],
+        "Automotive": ["automotive", "auto", "vehicle", "car maker"],
+        "Education": ["education", "school", "university", "college", "academic"],
+        "Healthcare": ["healthcare", "hospital", "medical", "clinic"],
+        "Retail": ["retail", "ecommerce", "e-commerce", "store"],
+        "Construction": ["construction", "builder", "contractor"],
+        "Textile": ["textile", "apparel", "fabric", "garment"],
+        "Leather": ["leather", "tannery", "footwear"],
+        "Logistics": ["logistics", "supply chain", "warehouse", "shipping"],
+        "IT": ["information technology", "software", "tech", "it services"]
+    }
+    
+    _HIGH_CONF_PATTERN = r"\b(?:work in|we are in|we're in|industry is|sector is)\s+([\w\s]+)\b|\b([\w\s]+)\s+(?:industry|sector)\b"
+    
+    current_industry = session.get("lead", {}).get("industry", "").strip()
+    detected_industry = None
+    is_high_conf = False
 
-    # Calculate global intent early to enforce priorities
-    global_intent = get_global_intent(message, history, session["state"])
+    # 1. Try high-confidence phrasing
+    match = re.search(_HIGH_CONF_PATTERN, msg_lower)
+    if match:
+        extracted_phrase = (match.group(1) or match.group(2)).strip()
+        for ind, keywords in _INDUSTRY_KEYWORDS.items():
+            if any(kw in extracted_phrase for kw in keywords):
+                detected_industry = ind
+                is_high_conf = True
+                break
+
+    # 2. Try generic keyword match
+    if not detected_industry:
+        for ind, keywords in _INDUSTRY_KEYWORDS.items():
+            if any(kw in msg_lower for kw in keywords):
+                detected_industry = ind
+                # If message is short (just answering with industry), treat as high confidence
+                if words_count <= 6:
+                    is_high_conf = True
+                break
+
+    if detected_industry:
+        if not current_industry or (is_high_conf and detected_industry != current_industry):
+            if "lead" not in session:
+                session["lead"] = {}
+            session["lead"]["industry"] = detected_industry
+            logger.info(f"🌐 Global Industry Extraction: Updated industry to {detected_industry}")
+            
+            # Only trigger CONTEXT_UPDATE if the message is strictly an industry statement
+            all_kws = []
+            for kws in _INDUSTRY_KEYWORDS.values():
+                all_kws.extend(kws)
+            all_kws.sort(key=len, reverse=True)
+            kw_pattern = r"(?:" + "|".join(re.escape(kw) for kw in all_kws) + r")[a-z]*"
+            prefixes = r"(?:i work in|we are in|we're in|were in|we operate in|our sector is|my industry is|the industry is|industry is|sector is|it is|it's|its|they are in|they're in)"
+            strict_pattern = r"^" + prefixes + r"?\s*(?:a|an|the)?\s*" + kw_pattern + r"(?:\s+(?:industry|sector|space|business))?\.?$"
+            
+            if re.match(strict_pattern, msg_lower):
+                context_update = True
+
+    if context_update:
+        global_intent = "CONTEXT_UPDATE"
+        if session["state"] in ["DISCOVERY", "INDUSTRY_PITCH"]:
+            industry = session["lead"]["industry"]
+            ack = f"Got it, {industry}. "
+            
+            # Find the last question asked by the agent
+            last_question = ""
+            for turn in reversed(history):
+                if turn["role"] == "agent":
+                    bot_text = turn["content"]
+                    sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', bot_text) if s.strip()]
+                    for s in reversed(sentences):
+                        if '?' in s:
+                            last_question = s
+                            break
+                    break
+                    
+            if not last_question:
+                last_question = "Does that align with what you're looking to automate?"
+                
+            res = ack + last_question
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            logger.info(f"⚡ CONTEXT_UPDATE bypass | STATE={session['state']} | INDUSTRY={industry}")
+            return {"response": res, "tier": 1, "streamed": False}
+    else:
+        # Calculate global intent early to enforce priorities
+        global_intent = get_global_intent(message, history, session["state"])
 
     # ── STRUCTURED ROUTER ENTRY LOG ───────────────────────────────────────────
     logger.info(
@@ -2262,6 +2363,8 @@ INSTRUCTION:
                 resume_q = "Would an online meeting work for you, or do you have a preferred city?"
             elif not slots.get("email"):
                 resume_q = "What email should we send the calendar invite to?"
+            elif not slots.get("contact_name"):
+                resume_q = "Could you please spell your full name for the invite?"
             else:
                 resume_q = "Shall I go ahead and confirm the booking?"
 
@@ -2287,14 +2390,22 @@ INSTRUCTION:
 
         if session["state"] == "MEETING_SCHEDULING" and not is_question and not is_discussion:
             slots = session["slots"]
+            # Opportunistically extract name when we're waiting for it
+            if slots.get("email") and not slots.get("contact_name"):
+                extracted_name = extract_contact_name(message)
+                if extracted_name:
+                    slots["contact_name"] = extracted_name
             if not slots.get("meeting_format"):
                 res = "Would an online meeting work for you, or would you prefer to meet in person?"
             elif not slots.get("email"):
                 res = "What's your email address so we can send the calendar invite?"
+            elif not slots.get("contact_name"):
+                res = "Thank you. Just so we get the invite details correct, could you please spell your full name?"
             else:
                 fmt = slots.get("meeting_format", "Online")
                 email = slots.get("email")
-                res = f"Perfect! We'll send a {fmt.lower()} meeting invite to {email} shortly. Our team will confirm the time. Have a great day!"
+                name = slots.get("contact_name")
+                res = f"Perfect! We'll send a {fmt.lower()} meeting invite to {email} for {name}. Our team will confirm the time. Have a great day!"
                 transition_state(session, "meeting_details_collected")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
@@ -2321,6 +2432,9 @@ INSTRUCTION:
                     logger.info("⚠️ all questions exhausted or not in DISCOVERY state")
 
         # Inject state into LLM call
+        logger.info(
+            f"PROMPT_CONTEXT | state={session.get('state')} | industry={session.get('lead', {}).get('industry')} | qual_score={session.get('qualification_score')}"
+        )
         response = get_groq_response_with_state(message, context, session, is_question=is_question, is_discussion=is_discussion, next_discovery_q=next_discovery_q, is_other=is_other)
 
         # ── DISCOVERY QUESTION ENFORCEMENT ────────────────────────────────────
