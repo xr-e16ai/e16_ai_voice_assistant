@@ -825,6 +825,16 @@ def extract_qualification_signals(message: str, session: Dict[str, Any]) -> Dict
     return qual
 
 
+# Matches bare affirmatives AND the spoken-voice continuations that follow them in natural
+# conversation ("yes we do", "yes we have", "yes we are", etc.).
+# The trailing optional group covers the most common voice patterns without opening the
+# gate to full sentences — anything beyond 3 words is handled by the explicit rules above.
+_AFFIRM_CTX = (
+    r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)"
+    r"(\s+(we\s+(do|have|are|did|can|would)|i\s+(do|have|am|did)|it\s*(is|does|has)"
+    r"|indeed|of\s+course))?[.,!]?\s*$"
+)
+
 # Named signals mapped to (message_pattern, optional_bot_context_pattern)
 # Bot context pattern lets a short "yes" inherit meaning from the question that was just asked.
 _SIGNAL_RULES = [
@@ -837,17 +847,17 @@ _SIGNAL_RULES = [
     (r"\b(safety|ppe|incident|injury|accident).{0,25}(priority|concern|challenge|issue|important)\b", None, "safety_priority"),
     (r"\b(engag|student.{0,10}engag).{0,25}(priority|challenge|issue|problem)\b", None, "engagement_priority"),
     (r"\b(training|practical|hands.on).{0,25}(challenge|hard|difficult|issue|problem)\b", None, "training_challenge"),
-    # Short affirmatives that inherit meaning from the bot's last question
-    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bmanual\b|\bby hand\b|\binspect\b", "manual_process"),
-    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bquality\b|\bdefect\b|\banomaly\b", "quality_priority"),
-    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bsafety\b|\bppe\b|\bincident\b", "safety_priority"),
-    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\bengag\b|\bstudent\b", "engagement_priority"),
-    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"\btraining\b|\bpractical\b|\bhands.on\b", "training_challenge"),
-    (r"^(yes|yeah|yep|sure|absolutely|correct|exactly|right|definitely)[\.\!\s]*$", r"no.{0,15}(ai|automation|computer vision)|haven.?t.{0,15}(implemented|deployed)\b", "no_automation"),
+    # Affirmatives (bare or with short spoken continuations) that inherit meaning from the bot's last question
+    (_AFFIRM_CTX, r"\bmanual(ly)?\b|\bby hand\b|\binspect\w*\b", "manual_process"),
+    (_AFFIRM_CTX, r"\bquality\b(?!\s+inspection)|\bdefect\b|\banomaly\b", "quality_priority"),
+    (_AFFIRM_CTX, r"\bsafety\b|\bppe\b|\bincident\b", "safety_priority"),
+    (_AFFIRM_CTX, r"\bengag\b|\bstudent\b", "engagement_priority"),
+    (_AFFIRM_CTX, r"\btraining\b|\bpractical\b|\bhands.on\b", "training_challenge"),
+    (_AFFIRM_CTX, r"no.{0,15}(ai|automation|computer vision)|haven.?t.{0,15}(implemented|deployed)\b", "no_automation"),
     # Bare "no/not yet" after a bot question about AI tools → user hasn't adopted automation
     (r"^\s*(no|nope|nah|not yet|not really|haven.?t|we haven.?t|we don.?t|not currently|never|not explored)[\.\!\s]*$", r"\b(ai|computer vision|automation|explore|tool|technology|system)\b", "no_automation"),
     # "it's a priority / challenge" without naming the topic — inherit from bot context
-    (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bquality\b|\bdefect\b", "quality_priority"),
+    (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bquality\b(?!\s+inspection)|\bdefect\b", "quality_priority"),
     (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bsafety\b|\bppe\b", "safety_priority"),
     (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\bengag\b|\bstudent\b", "engagement_priority"),
     (r"\b(it.?s|that.?s|it is|that is).{0,15}(a |our |top )?(priority|concern|challenge|problem)\b", r"\btraining\b|\bpractical\b", "training_challenge"),
@@ -867,6 +877,7 @@ def score_qualification(message: str, session: Dict[str, Any]) -> int:
     # unrelated signals — a single "Yeah." would score both manual_process AND safety_priority.
     _sentences = re.split(r'(?<=[.!?])\s+', last_bot_full)
     last_bot = next((s for s in reversed(_sentences) if '?' in s), last_bot_full)
+    logger.info(f"QUAL_DEBUG | msg='{message}' | last_bot='{last_bot}' | signals={signals}")
 
     for msg_pattern, bot_pattern, signal_name in _SIGNAL_RULES:
         if signal_name in signals:
