@@ -313,10 +313,23 @@ FAQ_PATTERNS = [
 def get_other_prompt(session: Dict[str, Any], next_discovery_q=None) -> str:
     """Generates a dedicated prompt for the OTHER intent to safely maintain state without side effects."""
     state = session.get("state", "INTRO")
-    
+
     discovery_clarification = "Clarify their point or ask them to repeat/elaborate. DO NOT ask a new discovery question."
     if next_discovery_q:
-        discovery_clarification = f"Clarify their point or gently repeat the current question: '{next_discovery_q}'"
+        _, next_q_text = next_discovery_q
+        # Build prohibition so the LLM can't resurrect an already-asked question
+        asked_signals = set(session.get("asked_discovery_signals", []))
+        current_signal = next_discovery_q[0]
+        industry = session.get("lead", {}).get("industry", "").strip() or "Generic"
+        industry_key = industry if industry in DISCOVERY_QUESTIONS else "Generic"
+        _already_asked = [
+            q for sig, q in DISCOVERY_QUESTIONS.get(industry_key, [])
+            if sig in asked_signals and sig != current_signal
+        ]
+        _never_ask_note = (
+            " Do NOT ask: " + "; ".join(f'"{q}"' for q in _already_asked) + "."
+        ) if _already_asked else ""
+        discovery_clarification = f"Clarify their point or gently repeat the current question: '{next_q_text}'.{_never_ask_note}"
 
     return f"""You are a conversational AI representative for E16 AI.
 Your ONLY goal right now is to gracefully maintain the current state of the conversation without advancing it.
@@ -488,13 +501,28 @@ RULES:
         lead = session.get("lead", {})
         industry = lead.get("industry", "your sector")
 
+        # Build a prohibition list from signals already covered this call.
+        # next_discovery_q's own signal is excluded — it was just marked as asked
+        # by get_next_discovery_question and is the question we WANT the LLM to ask.
+        asked_signals = set(session.get("asked_discovery_signals", []))
+        current_signal = next_discovery_q[0] if next_discovery_q else None
+        industry_key = industry if industry in DISCOVERY_QUESTIONS else "Generic"
+        _already_asked = [
+            q_text for sig, q_text in DISCOVERY_QUESTIONS.get(industry_key, [])
+            if sig in asked_signals and sig != current_signal
+        ]
+        _never_ask = (
+            "\nDO NOT ask these questions — they were already asked earlier in this call:\n"
+            + "\n".join(f'  - "{q}"' for q in _already_asked)
+        ) if _already_asked else ""
+
         if next_discovery_q is None:
             # Answering a mid-discovery question, or all questions exhausted
             return base_rules + f"""
 STATE: DISCOVERY.
 LEAD INDUSTRY: {industry}
 GOAL: Respond naturally to what the user just said using the retrieved context.
-Do NOT ask a discovery question right now. End with a brief relevant observation.
+Do NOT ask a discovery question right now. End with a brief relevant observation.{_never_ask}
 Max 2 sentences.
 """
 
@@ -502,7 +530,7 @@ Max 2 sentences.
         return base_rules + f"""
 STATE: DISCOVERY.
 LEAD INDUSTRY: {industry}
-
+{_never_ask}
 YOUR RESPONSE MUST FOLLOW THIS EXACT TWO-PART STRUCTURE — no exceptions:
 
 PART 1 — ACKNOWLEDGE (1 sentence, under 15 words):
@@ -771,7 +799,7 @@ def detect_discovery_response(message: str) -> bool:
         r"\b(already|currently) (have|using|deployed|set up|running|implemented)\b",
         r"\bwe (installed|bought|purchased|integrated|built|developed)\b",
         # Priorities / challenges stated as facts
-        r"\b(quality|safety|compliance|efficiency|productivity|cost|accuracy|speed|waste|downtime)(?:\s+\w+){0,2}\s+is\s+(?:\w+\s+){0,2}priority\b",
+        r"\b(quality|safety|compliance|efficiency|productivity|cost|accuracy|speed|waste|downtime)(?:\s+\w+){0,2}\s+is\s+(?:\w+\s+){0,2}(priority|important|key|critical|essential)\b",
         r"\bthat('?s| is) (a |our |top |main )?(priority|challenge|problem|issue|pain point|concern)\b",
         r"\b(we|our company|our team) (struggle|face|deal with|experience|encounter|have)\b.*(issue|problem|challenge|gap|bottleneck)\b",
         # Process descriptions
@@ -939,6 +967,16 @@ def get_next_discovery_question(session: Dict[str, Any]) -> Optional[tuple]:
             session["asked_discovery_signals"] = asked
             return signal_name, question
 
+def peek_next_discovery_question(session: Dict[str, Any]) -> Optional[str]:
+    """Return the next question text without marking the signal as asked.
+    Used for fallback/repeat contexts where the question hasn't actually been asked yet."""
+    industry = session.get("lead", {}).get("industry", "").strip() or "Generic"
+    questions = DISCOVERY_QUESTIONS.get(industry, DISCOVERY_QUESTIONS["Generic"])
+    collected = set(session.get("qualification_signals", []))
+    asked = session.get("asked_discovery_signals", [])
+    for signal_name, question in questions:
+        if signal_name not in collected and signal_name not in asked:
+            return question
     return None
 
 
@@ -1039,6 +1077,9 @@ def extract_contact_name(message: str) -> Optional[str]:
             msg = msg[len(prefix):].strip().rstrip(".!?,")
             break
     words = msg.split()
+    # Handle spelled-out names: "R u h a n n" → "Ruhann"
+    if len(words) >= 2 and all(len(w) == 1 and w.isalpha() for w in words):
+        return words[0].upper() + "".join(w.lower() for w in words[1:])
     if 1 <= len(words) <= 5 and all(re.match(r"^[a-zA-Z\-'\.]+$", w) for w in words):
         return msg
     return None
@@ -1075,7 +1116,10 @@ Focus on dense, accurate technical terms. Pick only the single most relevant pro
         scheduling_append = ""
         if state_for_prompt == "MEETING_SCHEDULING":
             scheduling_append = "\nAfter answering, naturally guide them back to scheduling. e.g. 'Once you're comfortable with the overview, we can continue scheduling that short discussion. Would you like to proceed?'"
-            
+        discovery_append = ""
+        if state_for_prompt == "DISCOVERY":
+            discovery_append = "\n6. Do NOT end with a new or follow-up question. Answer only. The qualification flow resumes on the next turn."
+
         question_instruction = f"""
 REQUEST_MORE_INFO / QUESTION MODE:
 The user interrupted to ask a question or request more info.
@@ -1084,12 +1128,24 @@ INSTRUCTION:
 2. If industry is Manufacturing, prioritize explaining Quality Anomaly Detection and PPE Compliance Monitoring (reducing manual inspection effort, improving consistency).
 3. Do NOT immediately ask for a meeting (unless state is MEETING_SCHEDULING, see below).
 4. Do NOT repeat the company introduction.
-5. Do NOT repeat the previous pitch.{scheduling_append}
+5. Do NOT repeat the previous pitch.{scheduling_append}{discovery_append}
 """
 
     discussion_instruction = ""
     if is_discussion:
-        discussion_instruction = """
+        state_for_disc = session.get("state")
+        if state_for_disc == "DISCOVERY":
+            discussion_instruction = """
+DISCUSSION MODE:
+The user is engaging with your previous explanation.
+INSTRUCTION:
+1. Acknowledge their insight naturally.
+2. Provide ONE additional brief insight or example using retrieved context.
+3. Do NOT ask any question. End with a statement only.
+4. Max 2 sentences.
+"""
+        else:
+            discussion_instruction = """
 DISCUSSION MODE:
 The user is engaging with your previous explanation.
 INSTRUCTION:
@@ -1104,6 +1160,13 @@ INSTRUCTION:
         strict_length = "STRICT LENGTH: Maximum 2 sentences. Hard stop at 35 words. End with: 'I can send you more details over email — what's your email address?'"
         max_t = 70
 
+    # DISCOVERY interrupts must never end with a question — the qualification system
+    # resumes on the next turn. Override length_rule here because it appears after
+    # question_instruction/discussion_instruction in the final prompt and "Max 1 follow-up
+    # question" directly contradicts the DISCOVERY prohibition rules above.
+    if session.get("state") == "DISCOVERY" and (is_question or is_discussion):
+        length_rule = "LENGTH RULE: Answer in 1-2 sentences only. Hard stop. Do NOT end your response with a question."
+        strict_length = "STRICT LENGTH: Maximum 2 sentences. 35 words max. Your response MUST NOT contain a question mark (?)."
 
     follow_up_instruction = ""
     if not is_detail and is_follow_up(message, history) is True:
@@ -1208,7 +1271,7 @@ CRITICAL RULES:
             "INTRO": "Would you be interested in learning more about what we do?",
             "INDUSTRY_COLLECTION": "Just so I can be relevant — what sector does your organization operate in?",
             "INDUSTRY_PITCH": "Does your production line currently perform manual quality inspections?",
-            "DISCOVERY": "Does your production line currently perform manual quality inspections?",
+            "DISCOVERY": peek_next_discovery_question(session) or "Could you tell me more about your current processes?",
             "MEETING_ASK": "Would a short 15-minute discussion make sense?",
             "MEETING_SCHEDULING": "Would an online meeting work for you, or would you prefer to meet in person?",
             "EMAIL_COLLECTION": "What's your email address so we can send the calendar invite?",
