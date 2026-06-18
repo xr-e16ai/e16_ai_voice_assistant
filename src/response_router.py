@@ -1661,6 +1661,13 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
         return "MEETING_REQUEST"
 
     if state == "MEETING_ASK" and not explicit_request:
+        # Pre-filter: qualification statements (business priority, process descriptions) are
+        # NOT meeting acceptances — the user is continuing to share context, not answering the
+        # meeting question. Skip the LLM call entirely for these messages; detect_discovery_response
+        # already has exact patterns for them and is the authoritative gate.
+        if detect_discovery_response(message):
+            return "DISCOVERY_RESPONSE"
+
         # Semantic Fallback for Meeting Ask
         last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
         if last_bot_entry:
@@ -1681,8 +1688,8 @@ OTHER
 Guidelines:
 
 MEETING_ACCEPTED:
-The user agrees to the proposed discussion or meeting.
-Examples: yes, works, that works, sounds good, probably, let's do it, I think that would help, could be useful, I'm open to that
+The user EXPLICITLY agrees to the proposed discussion or meeting with a direct affirmative or format preference.
+Examples: yes, sure, okay, sounds good, let's do it, works for me, go ahead, that works, fine by me, online, zoom, virtual, in person
 
 MEETING_DECLINED:
 The user rejects the meeting.
@@ -1695,6 +1702,10 @@ Examples: why online?, how does that work?, what would we discuss?
 OBJECTION:
 The user expresses hesitation or requests more information before committing.
 Examples: I need more details first, tell me more before scheduling, not sure yet
+
+OTHER:
+The user makes a statement about their business, priorities, or processes without directly answering the meeting question.
+Examples: quality control is a top priority, safety is important to us, we do manual inspections, compliance is a challenge
 
 Return only the intent label."""
             fallback_intent = _fast_groq_call(prompt, max_tokens=10)
@@ -1826,7 +1837,7 @@ Return only the intent label."""
             # --- meeting acceptance / format preference → MEETING_REQUEST ---
             # Only promote inside MEETING_ASK where the bot has literally just
             # asked for a format preference (online / in-person / zoom …).
-            if _sem_intent == "meeting_accepted" and state == "MEETING_ASK" and _sem_conf >= 0.68:
+            if _sem_intent == "meeting_accepted" and state == "MEETING_ASK" and _sem_conf >= 0.80:
                 logger.info(
                     f"🔀 SEMANTIC_RESCUE | semantic=meeting_accepted | conf={_sem_conf:.3f} | "
                     f"promoted_to=MEETING_REQUEST | state={state}"
