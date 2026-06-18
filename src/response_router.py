@@ -1771,7 +1771,14 @@ Return only the intent label."""
                 return "MEETING_REQUEST"
 
             # --- explicit schedule intent (high-confidence only) ---
-            if _sem_intent == "schedule_meeting" and _sem_conf >= 0.82:
+            # Only promote to MEETING_REQUEST in states at or past MEETING_ASK — early states
+            # (DISCOVERY, INDUSTRY_PITCH, etc.) handle scheduling via the keyword path in
+            # detect_intent, which requires explicit scheduling vocabulary. A bare business
+            # priority statement ("Quality control is a top priority") can score 0.82+ cosine
+            # similarity against "let's discuss further" and would otherwise skip MEETING_ASK.
+            if _sem_intent == "schedule_meeting" and _sem_conf >= 0.82 and state not in (
+                "INTRO", "INDUSTRY_COLLECTION", "INDUSTRY_PITCH", "DISCOVERY"
+            ):
                 logger.info(
                     f"🔀 SEMANTIC_RESCUE | semantic=schedule_meeting | conf={_sem_conf:.3f} | "
                     f"promoted_to=MEETING_REQUEST | state={state}"
@@ -2110,7 +2117,7 @@ INSTRUCTION:
     intent = intent_data.get("intent")
     confidence = intent_data.get("confidence", 0)
 
-    if intent == "schedule_meeting" and confidence > 0.7:
+    if intent == "schedule_meeting" and confidence >= 0.85:
         if session["state"] not in ["MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED"]:
             if session.get("pending_scheduling"):
                 logger.info("📅 Scheduling intent deferred — compound intent detected")
