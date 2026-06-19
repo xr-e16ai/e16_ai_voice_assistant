@@ -705,13 +705,7 @@ ACTIVE_SALES_STATES = {"INTRO", "INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK", "M
 def detect_question_intent(message: str) -> bool:
     """Returns True if the user asks a question, requests more info, or interrupts."""
     msg_lower = message.lower().strip()
-
-    # Greetings sometimes get transcribed with trailing question marks
-    # (e.g. "Hello? Hello?") — these are not real questions.
-    GREETING_ONLY_PATTERN = r"^\s*(hi+|hello+|hey+|greetings)[\s!?.,]*( (hi+|hello+|hey+))*[\s!?.,]*$"
-    if re.match(GREETING_ONLY_PATTERN, msg_lower):
-        return False
-
+    
     if "?" in message:
         return True
         
@@ -1549,20 +1543,28 @@ def _fast_groq_call(sys_prompt: str, max_tokens: int = 60) -> str:
 def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -> str:
     msg_lower = message.lower().strip()
 
-    # 0. CHECK_PRESENCE — user verifying the bot is listening (mid-conversation).
-    # Only fires when there is conversation history so the very first "hello" is
-    # still handled by the FAQ greeting regex in Tier 1.
+    # 0. CHECK_PRESENCE — user verifying the bot is listening.
+    # Repeated greetings ("hello? hello?") fire unconditionally — they are never
+    # a first-turn greeting. Bare single "hello?" is gated on history so the
+    # very first hello in INTRO still routes to the FAQ greeting path.
+    _PRESENCE_ALWAYS = [
+        r"^\s*(hello[\?!]+\s*){2,}",           # "hello? hello?" — repeated
+        r"\bhello\s*[\?!]+\s*$",               # ends in "hello?" e.g. "yeah. hello?"
+        r"\bare you (still )?there\b",
+        r"\bcan you hear me\b",
+        r"\bare you (listening|online|available)\b",
+        r"\bhello\?.*are you\b",
+    ]
+    for _p in _PRESENCE_ALWAYS:
+        if re.search(_p, msg_lower):
+            return "CHECK_PRESENCE"
+
     if history:
-        _PRESENCE_PATTERNS = [
-            r"^\s*(hello[\?!]+\s*){2,}",           # "hello? hello?"
-            r"^\s*hello[\?!]+\s*$",                # bare "hello?" mid-call
-            r"^\s*(hi[\?!]+|hey[\?!]+)\s*$",       # "hi?" / "hey?"
-            r"\bare you (still )?there\b",
-            r"\bcan you hear me\b",
-            r"\bare you (listening|online|available)\b",
-            r"\bhello\?.*are you\b",
+        _PRESENCE_WITH_HISTORY = [
+            r"^\s*hello[\?!]+\s*$",            # bare "hello?" mid-call
+            r"^\s*(hi[\?!]+|hey[\?!]+)\s*$",   # "hi?" / "hey?"
         ]
-        for _p in _PRESENCE_PATTERNS:
+        for _p in _PRESENCE_WITH_HISTORY:
             if re.search(_p, msg_lower):
                 return "CHECK_PRESENCE"
 
@@ -1727,9 +1729,7 @@ Return only the intent label."""
                 return "OBJECTION"
 
     # 3. QUESTION
-    GREETING_ONLY_PATTERN = r"^\s*(hi+|hello+|hey+|greetings)[\s!?.,]*( (hi+|hello+|hey+))*[\s!?.,]*$"
-    is_greeting_only = bool(re.match(GREETING_ONLY_PATTERN, msg_lower))
-    if not is_greeting_only and ("?" in message or detect_question_intent(message)):
+    if "?" in message or detect_question_intent(message):
         return "QUESTION"
 
     # 4. REQUEST_MORE_INFO
