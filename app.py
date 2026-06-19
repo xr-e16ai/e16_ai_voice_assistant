@@ -2,6 +2,7 @@ import os
 import logging
 import time
 import json
+import re
 import datetime
 from dotenv import load_dotenv
 
@@ -37,6 +38,16 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("E16_API")
 
 app = FastAPI(title="E16 AI - Assistant Voice Gateway")
+
+# Deduplication: track last processed (normalized_message, timestamp) per call_id.
+# Retell's ASR can fire multiple response_required events for the same utterance as it
+# refines the transcription — this prevents each refinement from triggering a full LLM turn.
+_last_processed: dict = {}  # call_id → (normalized_msg, timestamp)
+
+def _normalize_for_dedup(text: str) -> str:
+    """Collapse spaced acronyms and lowercase for stable comparison."""
+    normalized = re.sub(r'\b([a-zA-Z])( [a-zA-Z])+\b', lambda m: m.group(0).replace(' ', ''), text)
+    return normalized.lower().strip()
 
 # Global Vector Store
 vector_store = get_vector_store()
@@ -316,7 +327,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
-                    "content": "Hello! I am the AI assistant from E16 AI. Is this a good time to talk about our immersive training and STEM solutions?",
+                    "content": "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?",
                     "content_complete": True,
                     "end_call": False
                 }
@@ -345,6 +356,14 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 if not last_user_message:
                     continue
 
+                # Dedup: skip if this is the same utterance we just processed (ASR refinements)
+                _norm = _normalize_for_dedup(last_user_message)
+                _prev = _last_processed.get(call_id)
+                if _prev and _prev[0] == _norm and (time.time() - _prev[1]) < 3.0:
+                    logger.info(f"🔄 Duplicate suppressed ({call_id}): '{last_user_message[:50]}'")
+                    continue
+                _last_processed[call_id] = (_norm, time.time())
+
                 logger.info(f"🗣️ User said: {last_user_message}")
                 
                 res = get_response(last_user_message, call_id, vector_store)
@@ -362,6 +381,50 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 
                 await websocket.send_text(json.dumps(response_msg))
                 logger.info(f"📤 Tier {res['tier']} response sent")
+
+            elif interaction_type == "update_only":
+                # Retell fires update_only while bot TTS is playing — the user is speaking
+                # but the bot hasn't finished. We process it ONLY in INTRO so the first
+                # "Hello" during welcome playback isn't silently dropped.
+                session = session_store.get(call_id)
+                if session.get("state") != "INTRO":
+                    continue
+
+                transcript = data.get("transcript", [])
+                if not transcript:
+                    continue
+
+                last_entry = transcript[-1]
+                if last_entry.get("role") != "user":
+                    continue
+
+                last_user_message = last_entry.get("content", "").strip()
+                if not last_user_message:
+                    continue
+
+                # Dedup: same 3-second window as response_required
+                _norm = _normalize_for_dedup(last_user_message)
+                _prev = _last_processed.get(call_id)
+                if _prev and _prev[0] == _norm and (time.time() - _prev[1]) < 3.0:
+                    continue
+                _last_processed[call_id] = (_norm, time.time())
+
+                logger.info(f"🗣️ User said (during TTS, update_only): {last_user_message}")
+
+                res = get_response(last_user_message, call_id, vector_store)
+
+                session = session_store.get(call_id)
+                is_closed = session.get("state") == "CLOSED"
+
+                response_msg = {
+                    "response_type": "response",
+                    "response_id": data.get("response_id", 1),
+                    "content": res["response"],
+                    "content_complete": True,
+                    "end_call": is_closed
+                }
+                await websocket.send_text(json.dumps(response_msg))
+                logger.info(f"📤 Tier {res['tier']} response sent (via update_only in INTRO)")
 
             elif interaction_type == "ping":
                 await websocket.send_text(json.dumps({"response_type": "pong"}))

@@ -737,9 +737,10 @@ def detect_question_intent(message: str) -> bool:
         r"\bgive me\b",
         r"\bwhat have you\b",
         r"\bwhat are\b",
-        r"\bwhat is\b"
+        r"\bwhat is\b",
+        r"\b(want|wanna)\s+(to\s+)?know\s+(what|how|why|who|where)\b",
     ]
-    
+
     for pattern in QUESTION_PATTERNS:
         if re.search(pattern, msg_lower):
             return True
@@ -1757,18 +1758,24 @@ Return only the intent label."""
     if detect_discovery_response(message):
         return "DISCOVERY_RESPONSE"
 
-    try:
-        sem_intent_data = intent_classifier.detect(message)
-        sem_intent = sem_intent_data.get("intent")
-        sem_conf = sem_intent_data.get("confidence", 0)
-        if sem_intent == "schedule_meeting" and sem_conf > 0.8:
-            short_affirmative = msg_lower in {"yes", "yeah", "yep", "sure", "ok", "okay", "y"}
-            if not short_affirmative or state == "MEETING_ASK":
-                return "MEETING_REQUEST"
-        elif sem_intent == "goodbye" and sem_conf > 0.85:
-            return "REJECTION"
-    except Exception as sem_err:
-        logger.error(f"Semantic fallback error: {sem_err}")
+    # For short messages every legitimate intent is already caught by the rule-based checks
+    # above.  Semantic scores on short utterances are demonstrably noisy (e.g. "We don't use
+    # PPE" → meeting_accepted 0.569).  Skip both semantic sections entirely when < 6 words.
+    _short_message = len(message.split()) < 6
+
+    if not _short_message:
+        try:
+            sem_intent_data = intent_classifier.detect(message)
+            sem_intent = sem_intent_data.get("intent")
+            sem_conf = sem_intent_data.get("confidence", 0)
+            if sem_intent == "schedule_meeting" and sem_conf > 0.8:
+                short_affirmative = msg_lower in {"yes", "yeah", "yep", "sure", "ok", "okay", "y"}
+                if not short_affirmative or state == "MEETING_ASK":
+                    return "MEETING_REQUEST"
+            elif sem_intent == "goodbye" and sem_conf > 0.85:
+                return "REJECTION"
+        except Exception as sem_err:
+            logger.error(f"Semantic fallback error: {sem_err}")
 
     # 7. GREETING — bare greetings that were not caught by CHECK_PRESENCE or Tier 1 FAQ
     _GREETING_WORDS = {"hello", "hi", "hey", "hiya", "howdy", "greetings", "good morning", "good afternoon", "good evening"}
@@ -1809,7 +1816,7 @@ Return only the intent label."""
         "DISCOVERY_RESPONSE", "QUESTION", "REQUEST_MORE_INFO",
         "MEETING_REQUEST", "CHECK_PRESENCE", "FOLLOW_UP_DISCUSSION",
     }
-    if state in _RESCUE_STATES:
+    if state in _RESCUE_STATES and not _short_message:
         try:
             _sem = intent_classifier.detect(message)
             _sem_intent = _sem.get("intent", "other")
@@ -2011,17 +2018,42 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
         if last_bot_entry:
             last_content = last_bot_entry["content"].strip()
-            # Extract final sentence (usually the pending question)
             sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', last_content) if s.strip()]
-            last_q = sentences[-1] if sentences else last_content
+            # Prefer the last question sentence — avoids echoing a pitch statement or opener
+            # that happened to be the final sentence of a previous LLM response.
+            last_q = next((s for s in reversed(sentences) if s.endswith('?')), None) \
+                     or (sentences[-1] if sentences else last_content)
             res = f"Yes, I'm here! {last_q}"
         else:
-            res = "Yes, I'm here! Could you tell me a bit about your industry?"
+            state_now = session.get("state", "INTRO")
+            if state_now == "DISCOVERY":
+                res = "Yes, I'm here! Let's continue — where were we?"
+            elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
+                res = "Yes, still here! Should we go ahead and get that meeting booked?"
+            else:
+                res = "Yes, I'm here! Could you tell me a bit about your industry?"
         logger.info(f"📡 CHECK_PRESENCE handled | STATE={session['state']}")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
         session_store.save(session_id, session)
         return {"response": res, "tier": 1, "streamed": False}
+
+    # GREETING in INTRO state after welcome was already sent.
+    # The user's "Hello" / "Hello?" is confirming they heard the welcome — not requesting a
+    # fresh introduction.  Re-generate the welcome's closing question instead of re-pitching.
+    if global_intent == "GREETING" and session.get("state") == "INTRO":
+        last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+        if last_bot_entry:
+            sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', last_bot_entry["content"].strip()) if s.strip()]
+            last_q = next((s for s in reversed(sentences) if s.endswith('?')), None) \
+                     or "Is this a good time to talk?"
+            res = f"Yes, hello! {last_q}"
+            logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
+        # No prior history — fall through to Tier 3 to generate the intro normally
 
     # Immediate meeting transition across ALL states (Priority 2)
     if global_intent == "MEETING_REQUEST":
@@ -2356,7 +2388,19 @@ INSTRUCTION:
             else:
                 transition_rule_skipped_reason = "No industry found in session lead context"
         elif state_now == "INDUSTRY_PITCH":
-            if global_intent in ("AFFIRMATIVE", "DISCOVERY_RESPONSE") or any(s in msg_lower for s in AFFIRMATIVE_SIGNALS):
+            # Explicit negatives ("we don't use X", "we don't have", "not applicable") mean
+            # the user rejected the pitched solution — hold state so the LLM can pivot.
+            _PITCH_NEGATIVES = {
+                "don't use", "dont use", "we don't", "we dont",
+                "not applicable", "doesn't apply", "we have no",
+                "we do not", "no we", "never used", "not relevant",
+            }
+            _is_negative_pitch = any(neg in msg_lower for neg in _PITCH_NEGATIVES)
+
+            if not _is_negative_pitch and (
+                global_intent in ("AFFIRMATIVE", "DISCOVERY_RESPONSE")
+                or any(s in msg_lower for s in AFFIRMATIVE_SIGNALS)
+            ):
                 # Capture the qualification signal from the INDUSTRY_PITCH yes/no question
                 # before entering DISCOVERY so the first question isn't a repeat.
                 score_qualification(message, session)
@@ -2364,7 +2408,10 @@ INSTRUCTION:
                 transition_rule_matched = "positive_response"
                 logger.info("🚀 INDUSTRY_PITCH → DISCOVERY")
             else:
-                transition_rule_skipped_reason = "No affirmative or discovery signal in INDUSTRY_PITCH state"
+                if _is_negative_pitch:
+                    transition_rule_skipped_reason = "Negative response to pitch — holding INDUSTRY_PITCH for pivot"
+                else:
+                    transition_rule_skipped_reason = "No affirmative or discovery signal in INDUSTRY_PITCH state"
         elif state_now == "DISCOVERY":
             score = score_qualification(message, session)
             if score >= MIN_SIGNALS_FOR_MEETING:
@@ -2598,10 +2645,19 @@ INSTRUCTION:
         return {"response": "I'm having a technical moment. Could you repeat that?", "tier": 3, "streamed": False}
 
 def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
+    # Normalize spaced acronyms from ASR before any processing.
+    # Voice ASR spells out acronyms letter-by-letter ("p p e", "a i", "e r p").
+    # Collapsing them here makes intent detection and qualification scoring reliable.
+    message = re.sub(
+        r'\b([a-zA-Z])( [a-zA-Z])+\b',
+        lambda m: m.group(0).replace(' ', ''),
+        message
+    )
+
     session = session_store.get(session_id)
     state_before = session.get("state", "INTRO")
     history_len_before = len(session.get("history", []))
-    
+
     # Calculate intent as done in the inner function
     history = session.get("history", [])
     global_intent = get_global_intent(message, history, state_before)
