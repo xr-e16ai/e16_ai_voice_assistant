@@ -43,7 +43,7 @@ app = FastAPI(title="E16 AI - Assistant Voice Gateway")
 # Retell's ASR can fire multiple response_required events for the same utterance as it
 # refines the transcription — this prevents each refinement from triggering a full LLM turn.
 _last_processed: dict = {}  # call_id → (normalized_msg, timestamp)
-_update_only_fired: set = set()  # call_ids that already got a response via update_only in INTRO
+_intro_update_only_fired: set = set()  # call_ids that already got a response via update_only during INTRO TTS
 
 def _normalize_for_dedup(text: str) -> str:
     normalized = re.sub(r'\b([a-zA-Z])( [a-zA-Z])+\b', lambda m: m.group(0).replace(' ', ''), text)
@@ -357,8 +357,18 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 if not last_user_message:
                     continue
 
-                # Dedup: skip if this is the same utterance we just processed (ASR refinements)
                 _norm = _normalize_for_dedup(last_user_message)
+
+                # If update_only already handled this utterance during welcome TTS, skip the
+                # corresponding response_required that Retell fires immediately after.
+                # This gate is time-independent — the 3-second window can expire if get_response
+                # blocks longer than expected (outer+inner get_global_intent calls).
+                if call_id in _intro_update_only_fired and _last_processed.get(call_id, (None,))[0] == _norm:
+                    logger.info(f"🔄 Skipped response_required (handled via update_only): '{last_user_message[:50]}'")
+                    _last_processed[call_id] = (_norm, time.time())
+                    continue
+
+                # Dedup: skip if this is the same utterance we just processed (ASR refinements)
                 _prev = _last_processed.get(call_id)
                 if _prev and _prev[0] == _norm and (time.time() - _prev[1]) < 3.0:
                     logger.info(f"🔄 Duplicate suppressed ({call_id}): '{last_user_message[:50]}'")
@@ -384,15 +394,15 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 logger.info(f"📤 Tier {res['tier']} response sent")
 
             elif interaction_type == "update_only":
-                # Retell fires update_only while bot TTS is playing — the user is speaking
-                # but the bot hasn't finished. We process it ONLY in INTRO so the first
-                # "Hello" during welcome playback isn't silently dropped.
-                # We respond AT MOST ONCE per call via this path; response_required takes over after.
-                if call_id in _update_only_fired:
-                    continue
-
+                # State check first — keeps future non-INTRO interruption support open.
+                # The fired flag is scoped to INTRO only; it never blocks post-INTRO events.
                 session = session_store.get(call_id)
                 if session.get("state") != "INTRO":
+                    logger.info(f"INTRO_UPDATE_ONLY_SKIPPED_NON_INTRO | state={session.get('state')}")
+                    continue
+
+                if call_id in _intro_update_only_fired:
+                    logger.info("INTRO_UPDATE_ONLY_SKIPPED_ALREADY_FIRED")
                     continue
 
                 transcript = data.get("transcript", [])
@@ -407,9 +417,10 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 if not last_user_message:
                     continue
 
-                _update_only_fired.add(call_id)
+                _intro_update_only_fired.add(call_id)
                 _last_processed[call_id] = (_normalize_for_dedup(last_user_message), time.time())
 
+                logger.info(f"INTRO_UPDATE_ONLY_HANDLED | msg='{last_user_message}'")
                 logger.info(f"🗣️ User said (during TTS, update_only): {last_user_message}")
 
                 res = get_response(last_user_message, call_id, vector_store)
@@ -435,7 +446,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     except Exception as e:
         logger.error(f"❌ WebSocket error: {str(e)}")
     finally:
-        _update_only_fired.discard(call_id)
+        _intro_update_only_fired.discard(call_id)
         _last_processed.pop(call_id, None)
         logger.info(f"🏁 Session closed: {call_id}")
 
