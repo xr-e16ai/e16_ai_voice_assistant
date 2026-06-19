@@ -1549,7 +1549,7 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
     # very first hello in INTRO still routes to the FAQ greeting path.
     _PRESENCE_ALWAYS = [
         r"^\s*(hello[\?!]+\s*){2,}",           # "hello? hello?" — repeated
-        r"\bhello\s*[\?!]+\s*$",               # ends in "hello?" e.g. "yeah. hello?"
+        r".+\bhello\s*[\?!]+\s*$",             # "yeah. hello?" — requires context BEFORE hello?
         r"\bare you (still )?there\b",
         r"\bcan you hear me\b",
         r"\bare you (listening|online|available)\b",
@@ -2034,7 +2034,11 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             res = f"Yes, I'm here! {last_q}"
         else:
             state_now = session.get("state", "INTRO")
-            if state_now == "DISCOVERY":
+            if state_now == "INTRO":
+                # No prior bot history means welcome TTS hadn't finished yet.
+                # Deliver the pitch + availability question instead of skipping ahead.
+                res = "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
+            elif state_now == "DISCOVERY":
                 res = "Yes, I'm here! Let's continue — where were we?"
             elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
                 res = "Yes, still here! Should we go ahead and get that meeting booked?"
