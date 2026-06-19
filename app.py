@@ -45,8 +45,8 @@ app = FastAPI(title="E16 AI - Assistant Voice Gateway")
 _last_processed: dict = {}  # call_id → (normalized_msg, timestamp)
 
 def _normalize_for_dedup(text: str) -> str:
-    """Collapse spaced acronyms and lowercase for stable comparison."""
     normalized = re.sub(r'\b([a-zA-Z])( [a-zA-Z])+\b', lambda m: m.group(0).replace(' ', ''), text)
+    normalized = re.sub(r'[.!?,;]+$', '', normalized)  # "Hello." and "Hello?" are the same utterance
     return normalized.lower().strip()
 
 # Global Vector Store

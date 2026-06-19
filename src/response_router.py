@@ -705,7 +705,13 @@ ACTIVE_SALES_STATES = {"INTRO", "INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK", "M
 def detect_question_intent(message: str) -> bool:
     """Returns True if the user asks a question, requests more info, or interrupts."""
     msg_lower = message.lower().strip()
-    
+
+    # Greetings sometimes get transcribed with trailing question marks
+    # (e.g. "Hello? Hello?") — these are not real questions.
+    GREETING_ONLY_PATTERN = r"^\s*(hi+|hello+|hey+|greetings)[\s!?.,]*( (hi+|hello+|hey+))*[\s!?.,]*$"
+    if re.match(GREETING_ONLY_PATTERN, msg_lower):
+        return False
+
     if "?" in message:
         return True
         
@@ -1721,7 +1727,9 @@ Return only the intent label."""
                 return "OBJECTION"
 
     # 3. QUESTION
-    if "?" in message or detect_question_intent(message):
+    GREETING_ONLY_PATTERN = r"^\s*(hi+|hello+|hey+|greetings)[\s!?.,]*( (hi+|hello+|hey+))*[\s!?.,]*$"
+    is_greeting_only = bool(re.match(GREETING_ONLY_PATTERN, msg_lower))
+    if not is_greeting_only and ("?" in message or detect_question_intent(message)):
         return "QUESTION"
 
     # 4. REQUEST_MORE_INFO
