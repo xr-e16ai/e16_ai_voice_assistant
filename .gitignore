@@ -1,8 +1,10 @@
 venv/
 .env
+env.yaml
 __pycache__/
 *.pyc
 .DS_Store
 *.log
 vector_store/
 chroma_db/
+intent_cache.pkl
