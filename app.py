@@ -48,6 +48,7 @@ _intro_update_only_fired: set = set()  # call_ids that already got a response vi
 def _normalize_for_dedup(text: str) -> str:
     normalized = re.sub(r'\b([a-zA-Z])( [a-zA-Z])+\b', lambda m: m.group(0).replace(' ', ''), text)
     normalized = re.sub(r'[.!?,;]+$', '', normalized)  # "Hello." and "Hello?" are the same utterance
+    normalized = re.sub(r'^(uh+|um+|ah+|oh+|er+|hmm*|mm+)[,\s]+', '', normalized, flags=re.IGNORECASE)
     return normalized.lower().strip()
 
 # Global Vector Store
