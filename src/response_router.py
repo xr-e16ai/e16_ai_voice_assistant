@@ -183,6 +183,17 @@ class IntentClassifier:
 
 intent_classifier = IntentClassifier()
 
+# Per-turn semantic cache.  Cleared at the top of every get_response() call so
+# different turns never share a result.  Within one turn, all three call sites
+# (get_global_intent pre-check, get_global_intent rescue, detect_intent fallback)
+# share the single embedding computation.
+_sem_turn_cache: dict = {}
+
+def _cached_detect(message: str) -> dict:
+    if message not in _sem_turn_cache:
+        _sem_turn_cache[message] = intent_classifier.detect(message)
+    return _sem_turn_cache[message]
+
 ENDING_KEYWORDS = [
     "thanks", "thank you", "bye", "okay", "ok", "see you", "talk later", 
     "cool", "perfect", "great", "sounds good", "nothing else"
@@ -1005,7 +1016,7 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
         intent_data = {"intent": "other", "confidence": 1.0}
     else:
         # Only call expensive embeddings API if regex misses
-        intent_data = intent_classifier.detect(message)
+        intent_data = _cached_detect(message)
 
     # Re-verify intent for state MEETING_SCHEDULING / MEETING_BOOKED
     if state in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
@@ -1778,7 +1789,7 @@ Return only the intent label."""
 
     if not _short_message:
         try:
-            sem_intent_data = intent_classifier.detect(message)
+            sem_intent_data = _cached_detect(message)
             sem_intent = sem_intent_data.get("intent")
             sem_conf = sem_intent_data.get("confidence", 0)
             if sem_intent == "schedule_meeting" and sem_conf > 0.8:
@@ -1806,10 +1817,21 @@ Return only the intent label."""
     msg_cleaned_for_aff = msg_lower.strip().rstrip("!.,?")
     if msg_cleaned_for_aff in _AFFIRMATIVE_WORDS:
         return "AFFIRMATIVE"
-    # Also catch multi-word affirmatives where the message is short
+    # Catch multi-word affirmatives — threshold matches Layer 1's < 5 gate so
+    # get_global_intent and the AFFIRMATIVE HANDLER always agree on the same messages.
     msg_words_aff = set(re.sub(r'[^\w\s]', '', msg_lower).split())
-    if len(msg_words_aff) < 4 and msg_words_aff.intersection({"yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "y"}):
+    if len(msg_words_aff) < 5 and msg_words_aff.intersection({"yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "definitely", "y"}):
         return "AFFIRMATIVE"
+    # Catch longer timing confirmations ("yes it is a good time", "yeah now is fine")
+    # that exceed the word-count gate but are unambiguously affirmative.
+    _TIMING_CONFIRM = [
+        r'^\s*(yes|yeah|yep|sure|okay|ok)\b.{0,30}\b(good time|available|now is fine|works for me|that works)\b',
+        r'\bgood time to (talk|speak|chat)\b',
+        r'\bnow is (fine|good|okay|great)\b',
+    ]
+    for _tp in _TIMING_CONFIRM:
+        if re.search(_tp, msg_lower):
+            return "AFFIRMATIVE"
 
     # ── SEMANTIC RESCUE LAYER ────────────────────────────────────────────────
     # Fires ONLY when every rule-based check above has failed (we are about to
@@ -1831,7 +1853,7 @@ Return only the intent label."""
     }
     if state in _RESCUE_STATES and not _short_message:
         try:
-            _sem = intent_classifier.detect(message)
+            _sem = _cached_detect(message)
             _sem_intent = _sem.get("intent", "other")
             _sem_conf   = _sem.get("confidence", 0.0)
 
@@ -2674,6 +2696,7 @@ def get_response(message: str, session_id: str, vector_store) -> Dict[str, Any]:
         lambda m: m.group(0).replace(' ', ''),
         message
     )
+    _sem_turn_cache.clear()
 
     session = session_store.get(session_id)
     state_before = session.get("state", "INTRO")
