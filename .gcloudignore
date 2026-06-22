@@ -3,8 +3,11 @@
 .gitignore
 venv/
 .env
+env.yaml
+intent_cache.pkl
 __pycache__/
 *.pyc
 .DS_Store
 *.log
 chroma_db/
+scratch/
