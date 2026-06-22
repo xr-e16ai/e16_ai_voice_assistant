@@ -1470,7 +1470,12 @@ def resolve_affirmative(last_bot: str) -> str:
         "would you like to know more",
         "want to learn more",
         "learning more about it",
-        "interested in learning"
+        "interested in learning",
+        # Welcome pitch variants
+        "is this a good time to talk",
+        "good time to talk",
+        "automate operations and improve safety",
+        "help enterprises automate",
     ]
     SCHEDULING_SIGNALS = [
         "demo", "set one up", "quick call", "meet", "set it up",
@@ -2050,9 +2055,11 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         session_store.save(session_id, session)
         return {"response": res, "tier": 1, "streamed": False}
 
-    # GREETING in INTRO state after welcome was already sent.
-    # The user's "Hello" / "Hello?" is confirming they heard the welcome — not requesting a
-    # fresh introduction.  Re-generate the welcome's closing question instead of re-pitching.
+    # GREETING in INTRO state.
+    # Two sub-cases:
+    # A) Welcome already sent (history has a bot turn) — re-ask the pending question.
+    # B) No prior history (welcome TTS playing via update_only path) — deliver the
+    #    canonical welcome pitch so the user always hears the same message.
     if global_intent == "GREETING" and session.get("state") == "INTRO":
         last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
         if last_bot_entry:
@@ -2061,11 +2068,13 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
                      or "Is this a good time to talk?"
             res = f"Yes, hello! {last_q}"
             logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
-            history.append({"role": "user", "content": message})
-            history.append({"role": "agent", "content": res})
-            session_store.save(session_id, session)
-            return {"response": res, "tier": 1, "streamed": False}
-        # No prior history — fall through to Tier 3 to generate the intro normally
+        else:
+            res = "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
+            logger.info("📡 GREETING-in-INTRO handled (no history) | delivering welcome pitch")
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 1, "streamed": False}
 
     # Immediate meeting transition across ALL states (Priority 2)
     if global_intent == "MEETING_REQUEST":
