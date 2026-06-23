@@ -2066,7 +2066,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             if state_now == "INTRO":
                 # No prior bot history means welcome TTS hadn't finished yet.
                 # Deliver the pitch + availability question instead of skipping ahead.
-                res = "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
+                res = "Hi! This is AI Sales assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
             elif state_now == "DISCOVERY":
                 res = "Yes, I'm here! Let's continue — where were we?"
             elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
@@ -2093,7 +2093,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             res = f"Yes, hello! {last_q}"
             logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
         else:
-            res = "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
+            res = "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
             logger.info("📡 GREETING-in-INTRO handled (no history) | delivering welcome pitch")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
@@ -2110,7 +2110,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         except Exception:
             context = "E16 AI specializes in AI, XR, and computer vision solutions for enterprises."
         _prompt = (
-            f"You are Alex, a senior solutions consultant at E16 AI.\n"
+            f"You are AI Sales Assistant, a senior solutions consultant at E16 AI.\n"
             f"Use this context to answer the prospect's question directly and concisely:\n\"\"\"\n{context}\n\"\"\"\n\n"
             f"Prospect asked: \"{message}\"\n"
             f"Answer in 1–2 sentences max. Do not mention pricing exact numbers — say it depends on scope and suggest a quick call. "
@@ -2242,7 +2242,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             confirmed_facts.append("Confirmed interest/priority")
         confirmed_str = "\n".join(f"- {f}" for f in confirmed_facts) if confirmed_facts else "Nothing yet"
 
-        prompt = f"""You are Alex, a senior solutions consultant at E16 AI.
+        prompt = f"""You are Ai sales assistant, a senior solutions consultant at E16 AI.
 The prospect just said "maybe" or expressed uncertainty.
 
 LAST BOT MESSAGE: {last_bot}
@@ -2600,7 +2600,7 @@ INSTRUCTION:
 
             lead_industry = session.get("lead", {}).get("industry", "your sector")
             _interrupt_prompt = (
-                f"You are Alex, a senior solutions consultant from E16 AI.\n"
+                f"You are Ai sales assistant, a senior solutions consultant from E16 AI.\n"
                 f"The lead is in the {lead_industry} sector. Use this retrieved context to answer their question:\n"
                 f"\"\"\"\n{context}\n\"\"\"\n\n"
                 f"The prospect is scheduling a meeting and just asked: \"{message}\"\n"
