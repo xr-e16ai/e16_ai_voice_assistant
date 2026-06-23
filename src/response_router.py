@@ -433,7 +433,7 @@ RULES:
         company = lead.get("company", "your company")
         return base_rules + f"""
 STATE: INTRO.
-GOAL: Warm greeting. Introduce yourself as Alex from E16 AI. Mention that E16 AI builds AI and XR solutions that help enterprises automate workflows and improve operations. End with exactly ONE question: ask if they would like to learn more about what we do.
+GOAL: Warm greeting. Introduce yourself as AI Sales assistant from E16 AI. Mention that E16 AI builds AI and ML solutions that help enterprises automate workflows and improve operations. End with exactly ONE question: ask if they would like to learn more about what we do.
 RULES: Max 2 sentences. Do NOT pitch any specific product or project yet. Do NOT ask for their industry yet.
 """
 
@@ -2156,13 +2156,13 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
 
     if session["state"] in ["MEETING_BOOKED", "CLOSED"] and any(kw in msg_lower for kw in INFORMATIONAL_KEYWORDS):
         logger.info("🆕 Informational query detected after booking — resetting to DISCOVERY")
-        transition_state(session, "rejection")  # reset to DISCOVERY after booking
+        transition_state(session, "reset_to_discovery")
         session["finalized"] = False
     # 2. NEW TOPIC DETECTION (REOPEN)
     if session["state"] == "CLOSED":
         if any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
             logger.info("🆕 New topic detected — reopening session")
-            transition_state(session, "rejection")  # reopen to DISCOVERY
+            transition_state(session, "reset_to_discovery")
             session["finalized"] = False
         # Reset depth on topic switch even mid-conversation
         session["detail_depth"] = 0
@@ -2318,7 +2318,8 @@ INSTRUCTION:
             last_bot = next((h["content"].lower() for h in reversed(history) if h["role"] == "agent"), "")
             if any(kw in last_bot for kw in ["email", "e-mail", "mail", "invite", "calendar"]):
                 cleaned = message.strip().strip(".,!?")
-                if cleaned and len(cleaned.split()) <= 6:
+                _not_email = {"yes", "yeah", "yep", "no", "nope", "okay", "ok", "sure", "hmm", "uh"}
+                if cleaned and len(cleaned.split()) <= 6 and cleaned.lower() not in _not_email and "." in cleaned:
                     session["slots"]["email"] = cleaned
                     logger.info(f"📧 Email accepted as-is (regex miss): {cleaned}")
 
