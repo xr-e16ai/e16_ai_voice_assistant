@@ -166,13 +166,22 @@ async def seed_batch(file: UploadFile = File(...)):
     import pandas as pd
     contents = await file.read()
     try:
-        df = pd.read_excel(io.BytesIO(contents))
+        if file.filename and file.filename.endswith(".csv"):
+            df = pd.read_csv(io.BytesIO(contents))
+        else:
+            df = pd.read_excel(io.BytesIO(contents))
     except Exception as e:
-        return {"status": "error", "message": f"Could not parse Excel: {e}"}
+        return {"status": "error", "message": f"Could not parse file: {e}"}
     seeded = []
     for _, row in df.iterrows():
         phone = str(row.get("phone number", "")).strip()
-        if not phone or phone == "nan":
+        # pandas reads numeric columns as floats — "916383869962.0" → "916383869962"
+        if phone.endswith(".0"):
+            phone = phone[:-2]
+        # ensure + prefix
+        if phone and not phone.startswith("+"):
+            phone = "+" + phone
+        if not phone or phone in ("nan", "+nan", "+"):
             continue
         session = session_store.get(phone)
         session["lead"] = {
@@ -182,9 +191,81 @@ async def seed_batch(file: UploadFile = File(...)):
             "phone":    phone
         }
         session_store.save(phone, session)
-        seeded.append(phone)
+        seeded.append({
+            "phone":    phone,
+            "name":     session["lead"]["name"],
+            "company":  session["lead"]["company"],
+            "industry": session["lead"]["industry"]
+        })
     logger.info(f"📊 Batch seeded {len(seeded)} leads")
-    return {"status": "ok", "seeded": len(seeded), "phones": seeded}
+    return {"status": "ok", "seeded": len(seeded), "leads": seeded}
+
+
+@app.post("/make_calls")
+async def make_calls(file: UploadFile = File(...)):
+    """Upload Excel → Retell API dials each number with lead metadata attached."""
+    import io
+    import pandas as pd
+    import httpx
+
+    retell_api_key  = os.environ.get("RETELL_API_KEY", "")
+    from_number     = os.environ.get("RETELL_FROM_NUMBER", "")
+    agent_id        = os.environ.get("RETELL_AGENT_ID", "")
+
+    if not retell_api_key or not from_number or not agent_id:
+        return {"status": "error", "message": "RETELL_API_KEY / RETELL_FROM_NUMBER / RETELL_AGENT_ID not set in env"}
+
+    contents = await file.read()
+    try:
+        if file.filename and file.filename.endswith(".csv"):
+            df = pd.read_csv(io.BytesIO(contents))
+        else:
+            df = pd.read_excel(io.BytesIO(contents))
+    except Exception as e:
+        return {"status": "error", "message": f"Could not parse file: {e}"}
+
+    results = []
+    async with httpx.AsyncClient(timeout=30) as client:
+        for _, row in df.iterrows():
+            phone = str(row.get("phone number", "")).strip()
+            if phone.endswith(".0"):
+                phone = phone[:-2]
+            if phone and not phone.startswith("+"):
+                phone = "+" + phone
+            if not phone or phone in ("nan", "+nan", "+"):
+                continue
+
+            metadata = {
+                "Person name":  str(row.get("Person name", "")).strip(),
+                "Company Name": str(row.get("Company Name", "")).strip(),
+                "Industry":     str(row.get("Industry", "")).strip(),
+            }
+
+            payload = {
+                "from_number": from_number,
+                "to_number":   phone,
+                "agent_id":    agent_id,
+                "metadata":    metadata,
+                "retell_llm_dynamic_variables": metadata,
+            }
+
+            try:
+                resp = await client.post(
+                    "https://api.retellai.com/v2/create-phone-call",
+                    headers={"Authorization": f"Bearer {retell_api_key}"},
+                    json=payload
+                )
+                results.append({
+                    "phone":    phone,
+                    "industry": metadata["Industry"],
+                    "status":   resp.status_code,
+                    "call_id":  resp.json().get("call_id", "")
+                })
+                logger.info(f"📞 Call initiated | phone={phone} | industry={metadata['Industry']} | status={resp.status_code}")
+            except Exception as e:
+                results.append({"phone": phone, "status": "error", "error": str(e)})
+
+    return {"status": "ok", "calls_initiated": len(results), "results": results}
 
 
 @app.post("/init_session")
@@ -353,6 +434,39 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     # Seed history with the welcome so GREETING-in-INTRO re-asks the correct question
     session = session_store.get(call_id)
     session["history"].append({"role": "agent", "content": welcome_msg["content"]})
+
+    # Fetch call metadata from Retell REST API — only source of phone/lead data
+    # since Custom LLM WebSocket events never include call object or metadata.
+    try:
+        import httpx as _httpx
+        retell_key = os.environ.get("RETELL_API_KEY", "")
+        if retell_key:
+            async with _httpx.AsyncClient(timeout=5) as _client:
+                _resp = await _client.get(
+                    f"https://api.retellai.com/v2/get-call/{call_id}",
+                    headers={"Authorization": f"Bearer {retell_key}"}
+                )
+                if _resp.status_code == 200:
+                    _call_data = _resp.json()
+                    _meta = _call_data.get("metadata") or _call_data.get("retell_llm_dynamic_variables") or {}
+                    _phone = _call_data.get("to_number", "")
+                    if not _meta and _phone:
+                        # Try phone-based seed lookup
+                        for _p in [_phone, _phone.lstrip("+"), "+" + _phone.lstrip("+")]:
+                            _ls = session_store.data.get(_p)
+                            if _ls and _ls.get("lead"):
+                                _meta = _ls["lead"]
+                                break
+                    if _meta:
+                        session["lead"]["name"]     = _meta.get("Person name") or _meta.get("name", "")
+                        session["lead"]["company"]  = _meta.get("Company Name") or _meta.get("company", "")
+                        session["lead"]["industry"] = _meta.get("Industry") or _meta.get("industry", "")
+                        logger.info(f"📋 Lead loaded via Retell API | industry={session['lead']['industry']} | phone={_phone}")
+                    else:
+                        logger.info(f"⚠️ No metadata in Retell call | call_id={call_id}")
+    except Exception as _e:
+        logger.error(f"❌ Retell API call fetch failed: {_e}")
+
     session_store.save(call_id, session)
     logger.info("👋 Welcome sent on connection")
 

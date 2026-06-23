@@ -2100,6 +2100,30 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         session_store.save(session_id, session)
         return {"response": res, "tier": 1, "streamed": False}
 
+    # QUESTION in INTRO state — user asks something before confirming availability.
+    # Answer it using RAG context then re-ask "Is this a good time to talk?"
+    # Without this, the Tier 3 prompt in INTRO re-introduces instead of answering.
+    if global_intent in ("QUESTION", "REQUEST_MORE_INFO") and session.get("state") == "INTRO":
+        try:
+            docs = vector_store.similarity_search(message, k=3)
+            context = "\n".join(doc.page_content[:400] for doc in docs)
+        except Exception:
+            context = "E16 AI specializes in AI, XR, and computer vision solutions for enterprises."
+        _prompt = (
+            f"You are Alex, a senior solutions consultant at E16 AI.\n"
+            f"Use this context to answer the prospect's question directly and concisely:\n\"\"\"\n{context}\n\"\"\"\n\n"
+            f"Prospect asked: \"{message}\"\n"
+            f"Answer in 1–2 sentences max. Do not mention pricing exact numbers — say it depends on scope and suggest a quick call. "
+            f"End with: \"Is this a good time to talk?\"\n"
+            f"Rules: be warm, no jargon, never re-introduce yourself."
+        )
+        res = _fast_groq_call(_prompt, max_tokens=80)
+        logger.info("📡 QUESTION-in-INTRO handled | answered then re-asked availability")
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 2, "streamed": False}
+
     # Immediate meeting transition across ALL states (Priority 2)
     if global_intent == "MEETING_REQUEST":
         session["meeting_confirmed"] = True
@@ -2288,7 +2312,7 @@ INSTRUCTION:
         # If bot already asked for email and regex still didn't capture it, accept the
         # raw utterance — e.g. "e16ai.com", "ruhan at e16" spoken forms.
         # This prevents the bot looping on email requests which frustrates users.
-        if (state == "MEETING_SCHEDULING"
+        if (session["state"] == "MEETING_SCHEDULING"
                 and not session["slots"].get("email")
                 and not just_transitioned):
             last_bot = next((h["content"].lower() for h in reversed(history) if h["role"] == "agent"), "")

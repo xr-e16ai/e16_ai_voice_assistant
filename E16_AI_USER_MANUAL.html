@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>E16 AI Voice Agent — User Manual</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #1a1a2e; background: #fff; font-size: 14px; line-height: 1.6; }
+
+  .cover { background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%); color: white; height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 40px; page-break-after: always; }
+  .cover .logo { font-size: 52px; font-weight: 800; letter-spacing: 4px; color: #e94560; margin-bottom: 10px; }
+  .cover .subtitle { font-size: 22px; color: #a8b2d8; margin-bottom: 40px; }
+  .cover h1 { font-size: 36px; font-weight: 700; margin-bottom: 16px; }
+  .cover .version { background: rgba(233,69,96,0.2); border: 1px solid #e94560; padding: 8px 24px; border-radius: 20px; font-size: 13px; color: #e94560; margin-top: 30px; }
+  .cover .date { color: #a8b2d8; margin-top: 12px; font-size: 13px; }
+
+  .page { padding: 50px 60px; max-width: 900px; margin: 0 auto; }
+  .page-break { page-break-after: always; }
+
+  h1.section { font-size: 28px; color: #0f3460; border-bottom: 3px solid #e94560; padding-bottom: 10px; margin-bottom: 28px; margin-top: 40px; }
+  h2 { font-size: 20px; color: #16213e; margin: 24px 0 12px; }
+  h3 { font-size: 16px; color: #0f3460; margin: 18px 0 8px; }
+
+  p { margin-bottom: 12px; color: #333; }
+
+  .step-box { background: #f8f9ff; border-left: 4px solid #0f3460; padding: 16px 20px; margin: 16px 0; border-radius: 0 8px 8px 0; }
+  .step-box .step-num { font-size: 11px; font-weight: 700; color: #e94560; text-transform: uppercase; letter-spacing: 1px; }
+  .step-box .step-title { font-size: 16px; font-weight: 600; color: #16213e; margin: 4px 0; }
+  .step-box .step-desc { color: #555; font-size: 13px; }
+
+  .info-box { background: #e8f4fd; border: 1px solid #bee3f8; padding: 14px 18px; border-radius: 8px; margin: 16px 0; }
+  .info-box.warning { background: #fff8e6; border-color: #ffc107; }
+  .info-box.success { background: #e8f8f0; border-color: #28a745; }
+  .info-box.danger { background: #fde8e8; border-color: #dc3545; }
+  .info-box strong { display: block; margin-bottom: 4px; }
+
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
+  th { background: #0f3460; color: white; padding: 10px 14px; text-align: left; }
+  td { padding: 9px 14px; border-bottom: 1px solid #e8e8e8; }
+  tr:nth-child(even) { background: #f8f9ff; }
+  td.required { color: #e94560; font-weight: 600; }
+  td.optional { color: #888; }
+
+  .code-block { background: #1a1a2e; color: #a8e6cf; padding: 16px 20px; border-radius: 8px; font-family: 'Courier New', monospace; font-size: 12px; margin: 12px 0; white-space: pre-wrap; word-break: break-all; }
+  .code-block .comment { color: #636e72; }
+  .code-block .key { color: #74b9ff; }
+  .code-block .val { color: #fd79a8; }
+
+  .flow { display: flex; flex-direction: column; gap: 0; margin: 20px 0; }
+  .flow-item { display: flex; align-items: flex-start; gap: 16px; padding: 12px 0; }
+  .flow-arrow { display: flex; flex-direction: column; align-items: center; min-width: 32px; }
+  .flow-circle { width: 32px; height: 32px; border-radius: 50%; background: #0f3460; color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; }
+  .flow-line { width: 2px; height: 24px; background: #cdd; margin: 2px 0; }
+  .flow-content strong { color: #16213e; display: block; }
+  .flow-content span { color: #666; font-size: 13px; }
+
+  .csv-preview { background: #1a1a2e; color: #dfe6e9; padding: 16px 20px; border-radius: 8px; font-family: 'Courier New', monospace; font-size: 12px; margin: 12px 0; overflow-x: auto; }
+  .csv-preview .header { color: #74b9ff; font-weight: 700; }
+  .csv-preview .row { color: #a8e6cf; }
+
+  .postman-step { background: white; border: 1px solid #e0e0e0; border-radius: 10px; padding: 18px 22px; margin: 12px 0; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+  .postman-step .ps-num { background: #e94560; color: white; width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; margin-right: 10px; }
+
+  .response-box { background: #0d1117; color: #c9d1d9; padding: 14px 18px; border-radius: 8px; font-family: monospace; font-size: 12px; margin: 12px 0; }
+  .response-box .green { color: #3fb950; }
+  .response-box .blue { color: #79c0ff; }
+  .response-box .yellow { color: #d29922; }
+
+  .sheet-col { background: #e8f8f0; border: 1px solid #28a745; border-radius: 6px; padding: 10px 14px; margin: 4px 0; display: flex; gap: 12px; align-items: center; }
+  .sheet-col .col-letter { background: #28a745; color: white; width: 28px; height: 28px; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; }
+
+  .toc-item { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dotted #ddd; }
+  .toc-item a { color: #0f3460; text-decoration: none; }
+  .toc-item .page-num { color: #888; }
+
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
+  .badge.green { background: #e8f8f0; color: #28a745; border: 1px solid #28a745; }
+  .badge.red { background: #fde8e8; color: #dc3545; border: 1px solid #dc3545; }
+  .badge.blue { background: #e8f0fd; color: #0f3460; border: 1px solid #0f3460; }
+
+  @media print {
+    .cover { height: 100vh; }
+    .page-break { page-break-after: always; }
+    body { font-size: 13px; }
+    .page { padding: 40px 50px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- COVER PAGE -->
+<div class="cover">
+  <div class="logo">E16 AI</div>
+  <div class="subtitle">Extended Reality & AI Solutions</div>
+  <h1>Voice Agent<br>User Manual</h1>
+  <p style="color:#a8b2d8;margin-top:16px;font-size:15px;">Complete guide to uploading leads, running batch calls,<br>and reviewing results in Google Sheets</p>
+  <div class="version">Version 1.0</div>
+  <div class="date">June 2026</div>
+</div>
+
+<!-- TABLE OF CONTENTS -->
+<div class="page page-break">
+  <h1 class="section">Table of Contents</h1>
+
+  <div class="toc-item"><a>1. Overview — How It Works</a><span class="page-num">3</span></div>
+  <div class="toc-item"><a>2. CSV File Format</a><span class="page-num">4</span></div>
+  <div class="toc-item"><a>3. Uploading & Starting Calls (Postman)</a><span class="page-num">5</span></div>
+  <div class="toc-item"><a>4. What Happens During a Call</a><span class="page-num">7</span></div>
+  <div class="toc-item"><a>5. Viewing Results in Google Sheets</a><span class="page-num">8</span></div>
+  <div class="toc-item"><a>6. Conversation Flow States</a><span class="page-num">9</span></div>
+  <div class="toc-item"><a>7. Troubleshooting</a><span class="page-num">10</span></div>
+  <div class="toc-item"><a>8. API Endpoints Reference</a><span class="page-num">11</span></div>
+
+  <br><br>
+  <div class="info-box">
+    <strong>🔗 Service URL</strong>
+    https://e16-ai-service-qvxwqed3ba-uc.a.run.app
+  </div>
+</div>
+
+<!-- SECTION 1: OVERVIEW -->
+<div class="page page-break">
+  <h1 class="section">1. Overview — How It Works</h1>
+
+  <p>The E16 AI Voice Agent is an outbound sales bot that calls leads from your contact list, pitches E16 AI's solutions, and books meetings. You manage everything through a single CSV upload.</p>
+
+  <h2>End-to-End Flow</h2>
+
+  <div class="flow">
+    <div class="flow-item">
+      <div class="flow-arrow"><div class="flow-circle">1</div><div class="flow-line"></div></div>
+      <div class="flow-content"><strong>You prepare a CSV file</strong><span>4 columns: phone number, Person name, Industry, Company Name</span></div>
+    </div>
+    <div class="flow-item">
+      <div class="flow-arrow"><div class="flow-circle">2</div><div class="flow-line"></div></div>
+      <div class="flow-content"><strong>Upload via Postman to /make_calls</strong><span>One POST request — backend reads every row</span></div>
+    </div>
+    <div class="flow-item">
+      <div class="flow-arrow"><div class="flow-circle">3</div><div class="flow-line"></div></div>
+      <div class="flow-content"><strong>Backend sends each number to Retell API</strong><span>Retell stores lead data and dials the phone</span></div>
+    </div>
+    <div class="flow-item">
+      <div class="flow-arrow"><div class="flow-circle">4</div><div class="flow-line"></div></div>
+      <div class="flow-content"><strong>Lead picks up — bot introduces itself</strong><span>"Hi! This is Alex from E16 AI..."</span></div>
+    </div>
+    <div class="flow-item">
+      <div class="flow-arrow"><div class="flow-circle">5</div><div class="flow-line"></div></div>
+      <div class="flow-content"><strong>Bot pitches using the lead's industry</strong><span>Skips asking "what industry are you in?" — already knows</span></div>
+    </div>
+    <div class="flow-item">
+      <div class="flow-arrow"><div class="flow-circle">6</div><div class="flow-line"></div></div>
+      <div class="flow-content"><strong>If interested — books a meeting</strong><span>Collects format, email, name</span></div>
+    </div>
+    <div class="flow-item">
+      <div class="flow-arrow"><div class="flow-circle">7</div></div>
+      <div class="flow-content"><strong>Result written to Google Sheets</strong><span>Date, time, phone, sentiment, status, lead details</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- SECTION 2: CSV FORMAT -->
+<div class="page page-break">
+  <h1 class="section">2. CSV File Format</h1>
+
+  <p>Your CSV must have exactly these 4 column headers in the first row. Column order does not matter.</p>
+
+  <table>
+    <tr>
+      <th>Column Header</th>
+      <th>Required</th>
+      <th>Example Value</th>
+      <th>Notes</th>
+    </tr>
+    <tr>
+      <td><strong>phone number</strong></td>
+      <td class="required">Required</td>
+      <td>+919876543210</td>
+      <td>Must include country code with +</td>
+    </tr>
+    <tr>
+      <td><strong>Person name</strong></td>
+      <td class="optional">Optional</td>
+      <td>Ruhan</td>
+      <td>First name of the contact</td>
+    </tr>
+    <tr>
+      <td><strong>Industry</strong></td>
+      <td class="optional">Optional*</td>
+      <td>Cabinet Designer and Manufacturer</td>
+      <td>*Bot will ask if missing</td>
+    </tr>
+    <tr>
+      <td><strong>Company Name</strong></td>
+      <td class="optional">Optional</td>
+      <td>XYZ Cabinets Pvt Ltd</td>
+      <td>Company the contact works for</td>
+    </tr>
+  </table>
+
+  <h2>Example CSV File</h2>
+  <div class="csv-preview">
+<span class="header">phone number,Person name,Industry,Company Name</span>
+<span class="row">+919876543210,Ruhan,Cabinet Designer and Manufacturer,XYZ Cabinets</span>
+<span class="row">+918123456789,Priya,Leather Goods Manufacturer,ABC Leather Co</span>
+<span class="row">+917012345678,Arjun,Automotive Parts,MNO Auto Components</span>
+<span class="row">+916987654321,Sneha,,DEF Corp</span>
+  </div>
+  <p style="font-size:12px;color:#888;">Note: Row 4 (Sneha) has no industry — bot will ask during the call.</p>
+
+  <h2>Phone Number Format Rules</h2>
+  <div class="info-box warning">
+    <strong>⚠️ Important — Phone Number Formatting</strong>
+    Always include the country code with a + prefix. Indian numbers: +91 followed by 10 digits.<br>
+    <br>
+    ✅ Correct: <strong>+919876543210</strong><br>
+    ❌ Wrong: 9876543210 (no country code)<br>
+    ❌ Wrong: 09876543210 (leading zero)<br>
+    ❌ Wrong: 91-9876543210 (with dash)
+  </div>
+
+  <h2>Setting Up Your Spreadsheet</h2>
+  <div class="step-box">
+    <div class="step-num">Google Sheets</div>
+    <div class="step-title">Format phone column as Plain Text</div>
+    <div class="step-desc">Select the phone column → Format → Number → Plain Text → then enter numbers with + prefix. Without this, Google Sheets removes the + sign.</div>
+  </div>
+
+  <div class="step-box">
+    <div class="step-num">Saving</div>
+    <div class="step-title">Export as CSV or keep as .xlsx</div>
+    <div class="step-desc">File → Download → Comma Separated Values (.csv) or Microsoft Excel (.xlsx). Both formats are supported.</div>
+  </div>
+</div>
+
+<!-- SECTION 3: UPLOADING -->
+<div class="page page-break">
+  <h1 class="section">3. Uploading & Starting Calls (Postman)</h1>
+
+  <h2>Using Postman Web (app.postman.com)</h2>
+
+  <div class="postman-step">
+    <span class="ps-num">1</span><strong>Open Postman and create a new request</strong>
+    <p style="margin-top:8px;font-size:13px;color:#555;">Go to <strong>app.postman.com</strong> → click <strong>+</strong> (new tab) → HTTP Request</p>
+  </div>
+
+  <div class="postman-step">
+    <span class="ps-num">2</span><strong>Set method to POST and enter the URL</strong>
+    <!-- Postman UI Mockup -->
+    <div style="background:#1e1e2e;border-radius:10px;padding:14px 16px;margin-top:12px;font-family:monospace;font-size:12px;">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+        <div style="background:#e94560;color:white;padding:4px 12px;border-radius:5px;font-weight:700;font-size:12px;">POST</div>
+        <div style="background:#2a2a3e;color:#a8e6cf;padding:4px 16px;border-radius:5px;flex:1;font-size:12px;">https://e16-ai-service-qvxwqed3ba-uc.a.run.app/make_calls</div>
+        <div style="background:#0f3460;color:white;padding:4px 18px;border-radius:5px;font-size:12px;font-weight:700;">Send</div>
+      </div>
+      <div style="display:flex;gap:16px;border-bottom:1px solid #333;padding-bottom:8px;margin-bottom:0;">
+        <span style="color:#888;font-size:11px;">Params</span>
+        <span style="color:#888;font-size:11px;">Authorization</span>
+        <span style="color:#888;font-size:11px;">Headers</span>
+        <span style="color:#a8e6cf;font-size:11px;border-bottom:2px solid #a8e6cf;padding-bottom:6px;">Body ●</span>
+        <span style="color:#888;font-size:11px;">Scripts</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="postman-step">
+    <span class="ps-num">3</span><strong>Body → form-data → add the file key</strong>
+    <!-- Body mockup matching screenshot -->
+    <div style="background:#1e1e2e;border-radius:10px;padding:14px 16px;margin-top:12px;font-family:monospace;font-size:12px;">
+      <div style="display:flex;gap:16px;margin-bottom:12px;">
+        <span style="color:#888;font-size:11px;">○ none</span>
+        <span style="color:#a8e6cf;font-size:11px;">● form-data</span>
+        <span style="color:#888;font-size:11px;">○ x-www-form-urlencoded</span>
+        <span style="color:#888;font-size:11px;">○ raw</span>
+        <span style="color:#888;font-size:11px;">○ binary</span>
+      </div>
+      <div style="background:#2a2a3e;border-radius:6px;overflow:hidden;">
+        <div style="display:grid;grid-template-columns:32px 1fr 120px 1fr;gap:0;background:#16213e;padding:6px 10px;">
+          <span style="color:#666;font-size:11px;"></span>
+          <span style="color:#74b9ff;font-size:11px;font-weight:700;">Key</span>
+          <span style="color:#74b9ff;font-size:11px;font-weight:700;">Type</span>
+          <span style="color:#74b9ff;font-size:11px;font-weight:700;">Value</span>
+        </div>
+        <div style="display:grid;grid-template-columns:32px 1fr 120px 1fr;gap:0;padding:8px 10px;border-top:1px solid #333;align-items:center;">
+          <span style="color:#28a745;font-size:13px;">✓</span>
+          <span style="color:#a8e6cf;font-size:12px;font-weight:700;">file</span>
+          <span style="background:#0f3460;color:#74b9ff;padding:2px 8px;border-radius:4px;font-size:11px;">File ▾</span>
+          <div style="background:#1a1a2e;border:1px solid #444;border-radius:4px;padding:4px 10px;">
+            <span style="color:#fd79a8;font-size:11px;">+ New file from local machine</span>
+          </div>
+        </div>
+      </div>
+      <div style="margin-top:10px;background:#0d1117;border-radius:6px;padding:10px 12px;">
+        <div style="color:#3fb950;font-size:11px;margin-bottom:4px;">▼ How to attach file:</div>
+        <div style="color:#c9d1d9;font-size:11px;line-height:1.8;">
+          1. Type <strong style="color:#79c0ff;">file</strong> in the Key column<br>
+          2. Click the <strong style="color:#79c0ff;">Text ▾</strong> dropdown → select <strong style="color:#fd79a8;">File</strong><br>
+          3. Click <strong style="color:#79c0ff;">Select files</strong> → <strong style="color:#fd79a8;">New file from local machine</strong><br>
+          4. Choose your <strong style="color:#79c0ff;">test1.csv</strong> or <strong style="color:#79c0ff;">.xlsx</strong> file
+        </div>
+      </div>
+    </div>
+    <div class="info-box warning" style="margin-top:10px;">
+      <strong>⚠️ Most common mistake</strong>
+      The Key type dropdown must be set to <strong>File</strong> — not Text. If you leave it as Text, the file won't upload and you'll get a "Field required" error.
+    </div>
+  </div>
+
+  <div class="postman-step">
+    <span class="ps-num">4</span><strong>Click the blue Send button</strong>
+    <p style="margin-top:8px;font-size:13px;color:#555;">You should see a response like this:</p>
+    <div class="response-box">
+{
+  <span class="blue">"status"</span>: <span class="green">"ok"</span>,
+  <span class="blue">"calls_initiated"</span>: <span class="yellow">2</span>,
+  <span class="blue">"results"</span>: [
+    {
+      <span class="blue">"phone"</span>: <span class="green">"+919876543210"</span>,
+      <span class="blue">"industry"</span>: <span class="green">"Cabinet Designer and Manufacturer"</span>,
+      <span class="blue">"status"</span>: <span class="yellow">201</span>,
+      <span class="blue">"call_id"</span>: <span class="green">"call_abc123..."</span>
+    }
+  ]
+}</div>
+  </div>
+
+  <h2>Understanding the Response</h2>
+  <table>
+    <tr><th>Field</th><th>Meaning</th></tr>
+    <tr><td>status: "ok"</td><td>All rows processed successfully</td></tr>
+    <tr><td>calls_initiated: 2</td><td>Number of phones Retell will dial</td></tr>
+    <tr><td>status: 201</td><td>Retell accepted this call ✓</td></tr>
+    <tr><td>status: 4xx</td><td>This call failed — check the phone number format</td></tr>
+  </table>
+
+  <div class="info-box success">
+    <strong>✅ Phones will start ringing within 10–30 seconds of sending the request.</strong>
+    You do not need to go to Retell dashboard. The calls start automatically.
+  </div>
+</div>
+
+<!-- SECTION 4: DURING CALL -->
+<div class="page page-break">
+  <h1 class="section">4. What Happens During a Call</h1>
+
+  <h2>The Bot's Conversation Flow</h2>
+
+  <div class="step-box">
+    <div class="step-num">Opening</div>
+    <div class="step-title">Bot introduces E16 AI</div>
+    <div class="step-desc">"Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"</div>
+  </div>
+
+  <div class="step-box">
+    <div class="step-num">Interest Check</div>
+    <div class="step-title">User confirms availability</div>
+    <div class="step-desc">If user says "Yes" / "Sure" / "Go ahead" → bot moves to pitch.<br>If user says "Not interested" / "Wrong number" → bot says goodbye politely and ends call.</div>
+  </div>
+
+  <div class="step-box">
+    <div class="step-num">Industry Pitch</div>
+    <div class="step-title">Bot pitches using the lead's industry from CSV</div>
+    <div class="step-desc">If Industry was in CSV → bot pitches immediately (skips asking).<br>If Industry was empty → bot asks "What sector does your organization operate in?"</div>
+  </div>
+
+  <div class="step-box">
+    <div class="step-num">Discovery</div>
+    <div class="step-title">Bot asks 2–3 qualification questions</div>
+    <div class="step-desc">Questions about current processes, pain points, and priorities. Bot qualifies the lead.</div>
+  </div>
+
+  <div class="step-box">
+    <div class="step-num">Meeting Ask</div>
+    <div class="step-title">Bot asks for a 15-minute demo</div>
+    <div class="step-desc">"Would a short 15-minute discussion make sense?"</div>
+  </div>
+
+  <div class="step-box">
+    <div class="step-num">Scheduling</div>
+    <div class="step-title">Collects meeting details</div>
+    <div class="step-desc">Bot asks for: meeting format (online/in-person) → email address → contact name</div>
+  </div>
+
+  <h2>How to Respond</h2>
+  <table>
+    <tr><th>Situation</th><th>Say This</th><th>Result</th></tr>
+    <tr><td>Good time to talk?</td><td>"Yes" / "Sure"</td><td>Bot continues with pitch</td></tr>
+    <tr><td>Not interested</td><td>"Not interested" / "Remove me"</td><td>Bot says goodbye, call ends</td></tr>
+    <tr><td>Want a demo?</td><td>"Yes" / "Let's do it"</td><td>Bot starts scheduling</td></tr>
+    <tr><td>Decline demo</td><td>"No" / "Not right now"</td><td>Bot says goodbye politely</td></tr>
+    <tr><td>Meeting format</td><td>"Online" / "In person"</td><td>Bot asks for email</td></tr>
+    <tr><td>Email</td><td>Say your email</td><td>Bot asks for your name</td></tr>
+  </table>
+</div>
+
+<!-- SECTION 5: GOOGLE SHEETS -->
+<div class="page page-break">
+  <h1 class="section">5. Viewing Results in Google Sheets</h1>
+
+  <p>After every call ends, E16 AI automatically writes a row to your Google Sheet. No manual entry needed.</p>
+
+  <h2>Sheet Columns (A through H)</h2>
+
+  <div class="sheet-col"><div class="col-letter">A</div><div><strong>Date</strong> — Call date (YYYY-MM-DD format)</div></div>
+  <div class="sheet-col"><div class="col-letter">B</div><div><strong>Time</strong> — Call time (HH:MM:SS format)</div></div>
+  <div class="sheet-col"><div class="col-letter">C</div><div><strong>Phone Number</strong> — The number that was called</div></div>
+  <div class="sheet-col"><div class="col-letter">D</div><div><strong>Call Summary</strong> — AI-generated summary of the conversation</div></div>
+  <div class="sheet-col"><div class="col-letter">E</div><div><strong>Sentiment</strong> — Positive / Neutral / Negative</div></div>
+  <div class="sheet-col"><div class="col-letter">F</div><div><strong>Status</strong> — Interested - Follow Up / Not Interested</div></div>
+  <div class="sheet-col"><div class="col-letter">G</div><div><strong>Call ID</strong> — Retell's unique call identifier</div></div>
+  <div class="sheet-col"><div class="col-letter">H</div><div><strong>Lead Details</strong> — Email, meeting format, contact name (if collected)</div></div>
+
+  <h2>Status Values Explained</h2>
+  <table>
+    <tr><th>Status</th><th>When it appears</th></tr>
+    <tr><td><span class="badge green">Interested - Follow Up</span></td><td>Sentiment was Positive OR meeting was scheduled OR slots were filled</td></tr>
+    <tr><td><span class="badge red">Not Interested</span></td><td>Lead rejected, said not interested, or gave negative sentiment</td></tr>
+  </table>
+
+  <h2>Accessing Your Sheet</h2>
+  <div class="info-box">
+    <strong>📊 Google Sheet ID</strong>
+    11GnTX4v-zQnWmhszJhuMqWNt-u5XGTGvGBZv7R70lAM<br><br>
+    Open at: https://docs.google.com/spreadsheets/d/11GnTX4v-zQnWmhszJhuMqWNt-u5XGTGvGBZv7R70lAM
+  </div>
+
+  <div class="info-box warning">
+    <strong>⚠️ Note</strong>
+    The row is written 30–60 seconds after the call ends (Retell processes the call analysis first). Refresh the sheet if you don't see it immediately.
+  </div>
+</div>
+
+<!-- SECTION 6: STATES -->
+<div class="page page-break">
+  <h1 class="section">6. Conversation Flow States</h1>
+  <p>The bot moves through these states during every call:</p>
+
+  <table>
+    <tr><th>State</th><th>What the bot does</th><th>Moves to next when</th></tr>
+    <tr><td><strong>INTRO</strong></td><td>Sends welcome message, asks if good time</td><td>User says yes/sure</td></tr>
+    <tr><td><strong>INDUSTRY_COLLECTION</strong></td><td>Asks "What sector are you in?"</td><td>User states their industry (skipped if CSV has industry)</td></tr>
+    <tr><td><strong>INDUSTRY_PITCH</strong></td><td>Pitches E16 AI's relevant solution for their industry</td><td>User shows interest</td></tr>
+    <tr><td><strong>DISCOVERY</strong></td><td>Asks qualification questions about their processes</td><td>2 qualification signals captured</td></tr>
+    <tr><td><strong>MEETING_ASK</strong></td><td>"Would a 15-min discussion make sense?"</td><td>User agrees to demo</td></tr>
+    <tr><td><strong>MEETING_SCHEDULING</strong></td><td>Collects format → email → name</td><td>All 3 collected</td></tr>
+    <tr><td><strong>MEETING_BOOKED</strong></td><td>Confirms booking details</td><td>Call ends naturally</td></tr>
+    <tr><td><strong>CLOSED</strong></td><td>Says goodbye</td><td>Rejection or end of call</td></tr>
+  </table>
+
+  <div class="info-box">
+    <strong>💡 Tip — Industry skipping</strong>
+    When Industry is filled in your CSV, the bot jumps from INTRO directly to INDUSTRY_PITCH, skipping INDUSTRY_COLLECTION entirely. This makes the call sound more natural and saves time.
+  </div>
+</div>
+
+<!-- SECTION 7: TROUBLESHOOTING -->
+<div class="page page-break">
+  <h1 class="section">7. Troubleshooting</h1>
+
+  <h2>Common Issues</h2>
+
+  <table>
+    <tr><th>Problem</th><th>Cause</th><th>Fix</th></tr>
+    <tr>
+      <td>Postman returns empty response</td>
+      <td>Wrong file path or file not attached</td>
+      <td>Make sure Key type is "File" and file is selected</td>
+    </tr>
+    <tr>
+      <td>"Field required" error</td>
+      <td>Key name is blank in Postman</td>
+      <td>Type <strong>file</strong> in the Key field</td>
+    </tr>
+    <tr>
+      <td>Phone not ringing</td>
+      <td>status: 4xx in response</td>
+      <td>Check phone number format — must have + and country code</td>
+    </tr>
+    <tr>
+      <td>Bot asks for industry despite CSV having it</td>
+      <td>Industry column header is wrong</td>
+      <td>Column must be exactly: <strong>Industry</strong> (capital I)</td>
+    </tr>
+    <tr>
+      <td>No row in Google Sheet</td>
+      <td>Sheet not updated yet</td>
+      <td>Wait 60 seconds and refresh. Check Column F for status.</td>
+    </tr>
+    <tr>
+      <td>Bot doesn't respond after hello</td>
+      <td>Call ended before bot processed</td>
+      <td>Wait 3–5 seconds after the welcome plays before speaking</td>
+    </tr>
+    <tr>
+      <td>+ sign missing from phone in response</td>
+      <td>Spreadsheet treated phone as number</td>
+      <td>Format column as Plain Text before entering numbers</td>
+    </tr>
+  </table>
+
+  <h2>Checking Call Logs</h2>
+  <div class="info-box">
+    <strong>🔍 To see what happened during a call</strong>
+    Open Google Cloud Console → Logging → filter by service: e16-ai-service. Search for the call_id from the Postman response.
+  </div>
+</div>
+
+<!-- SECTION 8: API REFERENCE -->
+<div class="page">
+  <h1 class="section">8. API Endpoints Reference</h1>
+
+  <p>Base URL: <strong>https://e16-ai-service-qvxwqed3ba-uc.a.run.app</strong></p>
+
+  <h2>POST /make_calls <span class="badge blue">Primary Endpoint</span></h2>
+  <p>Upload CSV/Excel → backend dials all numbers via Retell API with lead metadata.</p>
+  <div class="code-block">
+<span class="comment"># Postman: Body → form-data</span>
+Key:   file   (type: File)
+Value: [select your CSV or Excel file]
+
+<span class="comment"># curl equivalent</span>
+curl -X POST https://e16-ai-service-qvxwqed3ba-uc.a.run.app/make_calls \
+  -F "file=@/path/to/leads.csv"
+  </div>
+
+  <h2>GET /health</h2>
+  <p>Check if the service is running.</p>
+  <div class="code-block">curl https://e16-ai-service-qvxwqed3ba-uc.a.run.app/health</div>
+
+  <h2>POST /seed_batch</h2>
+  <p>Upload CSV to store leads in memory by phone number (alternative approach, no auto-dialing).</p>
+  <div class="code-block">curl -X POST https://e16-ai-service-qvxwqed3ba-uc.a.run.app/seed_batch \
+  -F "file=@/path/to/leads.csv"</div>
+
+  <h2>POST /chat</h2>
+  <p>Test the conversation flow without making a real call.</p>
+  <div class="code-block">curl -X POST https://e16-ai-service-qvxwqed3ba-uc.a.run.app/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"hello","session_id":"test1"}'</div>
+
+  <br>
+  <div class="info-box success">
+    <strong>✅ You're all set!</strong>
+    For any issues contact the E16 AI technical team at xr@e16ai.com
+  </div>
+
+  <br><br>
+  <div style="text-align:center;color:#888;font-size:12px;border-top:1px solid #eee;padding-top:20px;">
+    E16 AI XR Technology Pvt Ltd · xr@e16ai.com · e16ai.com<br>
+    This document is confidential and intended for internal use only.
+  </div>
+</div>
+
+</body>
+</html>
