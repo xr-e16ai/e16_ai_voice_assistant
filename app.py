@@ -30,7 +30,7 @@ from src.embeddings import get_vector_store
 from src.response_router import get_response, session_store
 
 # 4. FASTAPI SETUP
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -158,6 +158,34 @@ async def health():
         "websocket_path": "/llm-websocket/{call_id}",
         "protocol": "retell-custom-llm"
     }
+
+@app.post("/seed_batch")
+async def seed_batch(file: UploadFile = File(...)):
+    """Accept an Excel upload and pre-seed all leads by phone number."""
+    import io
+    import pandas as pd
+    contents = await file.read()
+    try:
+        df = pd.read_excel(io.BytesIO(contents))
+    except Exception as e:
+        return {"status": "error", "message": f"Could not parse Excel: {e}"}
+    seeded = []
+    for _, row in df.iterrows():
+        phone = str(row.get("phone number", "")).strip()
+        if not phone or phone == "nan":
+            continue
+        session = session_store.get(phone)
+        session["lead"] = {
+            "name":     str(row.get("Person name", "")).strip(),
+            "company":  str(row.get("Company Name", "")).strip(),
+            "industry": str(row.get("Industry", "")).strip(),
+            "phone":    phone
+        }
+        session_store.save(phone, session)
+        seeded.append(phone)
+    logger.info(f"📊 Batch seeded {len(seeded)} leads")
+    return {"status": "ok", "seeded": len(seeded), "phones": seeded}
+
 
 @app.post("/init_session")
 async def init_session(data: dict):
@@ -312,6 +340,22 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     await websocket.accept()
     logger.info(f"☎️ Retell WebSocket connected: {call_id}")
 
+    # Send welcome immediately on connection — no dependency on call_details firing.
+    # This guarantees the user hears something before saying hello.
+    welcome_msg = {
+        "response_type": "response",
+        "response_id": 0,
+        "content": "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?",
+        "content_complete": True,
+        "end_call": False
+    }
+    await websocket.send_text(json.dumps(welcome_msg))
+    # Seed history with the welcome so GREETING-in-INTRO re-asks the correct question
+    session = session_store.get(call_id)
+    session["history"].append({"role": "agent", "content": welcome_msg["content"]})
+    session_store.save(call_id, session)
+    logger.info("👋 Welcome sent on connection")
+
     try:
         while True:
             message = await websocket.receive_text()
@@ -326,6 +370,32 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
 
             if interaction_type == "call_details":
                 logger.info(f"🆔 Call details received for: {call_id}")
+
+                # Retell passes Excel contact list variables in call_details.
+                # Log full payload so we can confirm the exact field path used.
+                call_obj = data.get("call") or {}
+                logger.info(f"📦 call_details keys={list(data.keys())} | call_keys={list(call_obj.keys())}")
+
+                # Retell batch calling may place contact list variables at any of these paths.
+                # data["retell_llm_dynamic_variables"] is the documented top-level path for custom LLM.
+                metadata = (
+                    data.get("retell_llm_dynamic_variables")
+                    or data.get("metadata")
+                    or call_obj.get("retell_llm_dynamic_variables")
+                    or call_obj.get("metadata")
+                    or {}
+                )
+                logger.info(f"📦 metadata={metadata}")
+
+                if metadata:
+                    session = session_store.get(call_id)
+                    session["lead"]["name"]     = metadata.get("Person name", "")
+                    session["lead"]["company"]  = metadata.get("Company Name", "")
+                    session["lead"]["industry"] = metadata.get("Industry", "")
+                    session["lead"]["phone"]    = metadata.get("phone number", "") or data.get("to_number", "")
+                    session_store.save(call_id, session)
+                    logger.info(f"📋 Lead loaded: name={session['lead']['name']} | company={session['lead']['company']} | industry={session['lead']['industry']}")
+
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
@@ -339,9 +409,15 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
             elif interaction_type == "response_required":
                 transcript = data.get("transcript", [])
                 response_id = data.get("response_id")
-                
+
                 if not transcript:
                     continue
+
+                # Log session lead on first response_required to confirm metadata was loaded.
+                # This log always survives Cloud Run's early-call log gap.
+                _sess_check = session_store.get(call_id)
+                if not _sess_check.get("history"):
+                    logger.info(f"🎯 FIRST_RR | lead={_sess_check.get('lead', {})}")
                 
                 # SEED SESSION HISTORY FROM TRANSCRIPT
                 session = session_store.get(call_id)
@@ -360,16 +436,9 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
 
                 _norm = _normalize_for_dedup(last_user_message)
 
-                # If update_only already handled this utterance during welcome TTS, skip the
-                # corresponding response_required that Retell fires immediately after.
-                # This gate is time-independent — the 3-second window can expire if get_response
-                # blocks longer than expected (outer+inner get_global_intent calls).
-                if call_id in _intro_update_only_fired and _last_processed.get(call_id, (None,))[0] == _norm:
-                    logger.info(f"🔄 Skipped response_required (handled via update_only): '{last_user_message[:50]}'")
-                    _last_processed[call_id] = (_norm, time.time())
-                    continue
-
                 # Dedup: skip if this is the same utterance we just processed (ASR refinements)
+                # With interruption sensitivity < 1, Retell discards update_only responses and
+                # fires response_required after TTS ends — so we must NOT block it here.
                 _prev = _last_processed.get(call_id)
                 if _prev and _prev[0] == _norm and (time.time() - _prev[1]) < 3.0:
                     logger.info(f"🔄 Duplicate suppressed ({call_id}): '{last_user_message[:50]}'")
@@ -419,7 +488,10 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                     continue
 
                 _intro_update_only_fired.add(call_id)
-                _last_processed[call_id] = (_normalize_for_dedup(last_user_message), time.time())
+                # Do NOT set _last_processed here — response_required fires right after
+                # and the 3s dedup would block it. With low interruption sensitivity,
+                # Retell discards the update_only response and fires response_required
+                # as the real delivery path. Let response_required handle the response.
 
                 logger.info(f"INTRO_UPDATE_ONLY_HANDLED | msg='{last_user_message}'")
                 logger.info(f"🗣️ User said (during TTS, update_only): {last_user_message}")

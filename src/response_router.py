@@ -1001,7 +1001,7 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
     msg_words = {re.sub(r'^[^\w]+|[^\w]+$', '', w) for w in msg_words}
     msg_words = {w for w in msg_words if w}
 
-    schedule_words = {"book", "schedule", "demo", "meeting", "call", "next", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "am", "pm"}
+    schedule_words = {"book", "schedule", "demo", "meeting", "call", "next", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "pm"}
     goodbye_words = {"bye", "goodbye", "thanks", "thank", "see", "nothing"}
     discovery_words = {"explain", "tell", "what", "how", "describe", "give", "show", "project", "product", "service", "training", "ar", "vr", "xr", "anomaly", "safety", "bunkering", "specialization", "solution", "projects", "atleast", "first", "before", "know", "something", "previous", "work"}
     
@@ -1021,7 +1021,9 @@ def detect_intent(message: str, history: List[Dict[str, str]], state: str) -> Di
     # Re-verify intent for state MEETING_SCHEDULING / MEETING_BOOKED
     if state in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
         if intent_data.get("intent") == "goodbye":
-            explicit_goodbyes = ["bye", "goodbye", "talk later", "thank you", "thanks", "see you"]
+            # "thank you" / "thanks" alone are polite acknowledgments during scheduling,
+            # not real goodbyes. Only treat as goodbye if explicit farewell words present.
+            explicit_goodbyes = ["bye", "goodbye", "talk later", "see you"]
             if not any(eg in msg_lower for eg in explicit_goodbyes):
                 logger.info("👋 Overriding false goodbye intent during scheduling/booking state")
                 intent_data = {"intent": "other", "confidence": 0.5}
@@ -1803,7 +1805,7 @@ Return only the intent label."""
 
     # 7. GREETING — bare greetings that were not caught by CHECK_PRESENCE or Tier 1 FAQ
     _GREETING_WORDS = {"hello", "hi", "hey", "hiya", "howdy", "greetings", "good morning", "good afternoon", "good evening"}
-    if msg_lower.strip().rstrip("!.,") in _GREETING_WORDS:
+    if msg_lower.strip().rstrip("!.,?") in _GREETING_WORDS:
         return "GREETING"
 
     # 8. AFFIRMATIVE — short agreement signals that drive state transitions
@@ -2282,6 +2284,20 @@ INSTRUCTION:
         logger.info("🎯 Running deterministic slot extraction")
         just_transitioned = (initial_state not in ["MEETING_SCHEDULING", "MEETING_BOOKED"])
         session["slots"] = extract_slots(message, session["slots"], force_disable_fallbacks=just_transitioned)
+
+        # If bot already asked for email and regex still didn't capture it, accept the
+        # raw utterance — e.g. "e16ai.com", "ruhan at e16" spoken forms.
+        # This prevents the bot looping on email requests which frustrates users.
+        if (state == "MEETING_SCHEDULING"
+                and not session["slots"].get("email")
+                and not just_transitioned):
+            last_bot = next((h["content"].lower() for h in reversed(history) if h["role"] == "agent"), "")
+            if any(kw in last_bot for kw in ["email", "e-mail", "mail", "invite", "calendar"]):
+                cleaned = message.strip().strip(".,!?")
+                if cleaned and len(cleaned.split()) <= 6:
+                    session["slots"]["email"] = cleaned
+                    logger.info(f"📧 Email accepted as-is (regex miss): {cleaned}")
+
         session_store.save(session_id, session)
 
         PIVOT_PHRASES = ["explain", "projects", "tell me", "know more", "first", "before", "atleast", "show me", "what have you", "previous work"]
