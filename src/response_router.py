@@ -2434,6 +2434,27 @@ INSTRUCTION:
     transition_rule_matched = "None"
     transition_rule_skipped_reason = "None"
 
+    # INTRO + OTHER: regex missed it — run a quick Groq check for natural rejections
+    # ("no way", "not now", "I don't want this", etc.) before falling to Tier 3 clarification.
+    if is_other and session.get("state") == "INTRO":
+        _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
+        _refusal = _fast_groq_call(
+            f'Sales bot asked: "{_last_bot[-120:]}"\n'
+            f'Prospect replied: "{message}"\n'
+            f'Is the prospect declining or not interested in continuing? Reply YES or NO only.',
+            max_tokens=5
+        ).strip().upper()
+        logger.info(f"🔍 INTRO refusal check | msg={message!r} | groq={_refusal!r}")
+        if _refusal.startswith("Y"):
+            logger.info("🚫 INTRO OTHER — Groq detected refusal → treating as REJECTION")
+            transition_state(session, "rejection")
+            session["finalized"] = True
+            res = "I'm sorry to bother you. Have a great day!"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
+
     if is_other:
         current_state_handler = "is_other handler"
         transition_rule_skipped_reason = "OTHER intent holds state"

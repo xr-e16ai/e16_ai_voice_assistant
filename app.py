@@ -224,6 +224,7 @@ async def make_calls(file: UploadFile = File(...)):
     except Exception as e:
         return {"status": "error", "message": f"Could not parse file: {e}"}
 
+    import asyncio
     results = []
     async with httpx.AsyncClient(timeout=30) as client:
         for _, row in df.iterrows():
@@ -264,6 +265,8 @@ async def make_calls(file: UploadFile = File(...)):
                 logger.info(f"📞 Call initiated | phone={phone} | industry={metadata['Industry']} | status={resp.status_code}")
             except Exception as e:
                 results.append({"phone": phone, "status": "error", "error": str(e)})
+
+            await asyncio.sleep(5)  # 5s between calls — matches Retell batch UI internal pacing
 
     return {"status": "ok", "calls_initiated": len(results), "results": results}
 
@@ -426,7 +429,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     welcome_msg = {
         "response_type": "response",
         "response_id": 0,
-        "content": "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?",
+        "content": "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?",
         "content_complete": True,
         "end_call": False
     }
@@ -513,7 +516,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
-                    "content": "Hi! This is Alex from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?",
+                    "content": "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?",
                     "content_complete": True,
                     "end_call": False
                 }
