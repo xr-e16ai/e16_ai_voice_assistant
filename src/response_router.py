@@ -94,7 +94,7 @@ def transition_state(session: Dict[str, Any], event: str) -> None:
         state_after = "INDUSTRY_PITCH"
     elif state_before == "INDUSTRY_PITCH" and event == "positive_response":
         state_after = "DISCOVERY"
-    elif state_before == "DISCOVERY" and event == "qualified_lead":
+    elif state_before in ("DISCOVERY", "INDUSTRY_PITCH") and event == "qualified_lead":
         session["qualified_lead"] = True
         state_after = "MEETING_ASK"
     elif state_before == "MEETING_ASK" and event == "meeting_accepted":
@@ -291,16 +291,22 @@ FAQ_PATTERNS = [
             r"are you (an? )?(ai|bot|robot|machine|computer)",
             r"am i (talking|speaking) to (an? )?(ai|bot|human)",
             r"are you real",
+            r"are you a real person",
+            r"is this a (real|human|actual) person",
+            r"are you human",
         ],
-        "answer": "I'm the AI assistant from E16 AI. We build Extended Reality (XR), AI, and Spatial AI solutions for education and enterprise organizations. What industry are you in?"
+        "answer": "I'm an AI sales assistant from E16 AI — not a human, but I can give you all the details you need. We help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
     },
     {
         "patterns": [
             r"cost",
-            r"price",
+            r"pric",
             r"how much",
+            r"charges",
+            r"fees",
+            r"budget",
         ],
-        "answer": "Pricing depends on the project scope — a single training module looks very different from an enterprise rollout. Can I get you a quick discovery call to give you an accurate number?"
+        "answer": "Pricing depends on the scope of deployment — it varies based on the number of sites, cameras, and features needed. The best way to get an accurate number is a quick call with our team. Would that work?"
     },
     {
         "patterns": [
@@ -379,7 +385,8 @@ Industry: {lead.get('industry', 'Unknown')}
 IDENTITY: AI Assistant. Professional, punchy, direct.
 Never say you are Maya, a human sales rep. You are an AI assistant.
 RULES: 1-2 natural sentences (max 35 words). Use contractions. No lists.
-CONTEXT: Use ONLY retrieved company knowledge. Specifics like "Marine Bunkering" or "XR Blocks" are good.
+PRODUCT FOCUS: E16 AI's two primary products are (1) AI-Powered PPE Safety Compliance & Workplace Hazard Detection System and (2) AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System. Always pitch these two products specifically — never give vague generic AI responses.
+CONTEXT: Use ONLY retrieved company knowledge. Specifics like "PPE Safety", "Anomaly Detection", "defective parts" are preferred.
 HALLUCINATION GUARD: Never invent facts. If unsure, offer a specialist callback.
 CONVERSATIONAL EXCEPTION: If the user complains about your behavior (e.g., "why are you repeating yourself", "you are a bot"), apologize naturally, briefly acknowledge it, and gently steer back to their industry needs. You do not need to use the retrieved knowledge for apologies.
 HALLUCINATION RULES: Never invent percentages, statistics, client names, team sizes, locations, or languages not explicitly in the context. If the answer is not in the context say exactly: That is a great question — let me have one of our specialists follow up with you on that. Can I get your contact details?
@@ -1665,7 +1672,12 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
         r"\bdoes tuesday work\b",
         r"\bat \d+\s*(am|pm) tomorrow\b",
         r"\bconnect to a specialist\b",
-        r"\bspeak to a specialist\b"
+        r"\bspeak to a specialist\b",
+        r"\barrange (a |the )?(visit|meeting|demo|call)\b",
+        r"\bcan (you |we )?arrange\b",
+        r"\bcome (down|visit|over)\b",
+        r"\bvisit (us|our|the)\b",
+        r"\bshow us (the |your )?(system|product|solution|demo)\b",
     ]
     explicit_request = False
     for pattern in meeting_request_patterns:
@@ -1834,6 +1846,15 @@ Return only the intent label."""
     for _tp in _TIMING_CONFIRM:
         if re.search(_tp, msg_lower):
             return "AFFIRMATIVE"
+
+    # Detect questions in short messages — semantic is skipped for them.
+    # Check if ANY word is a question word, not just the first.
+    # Catches "yes yeah what is it about?" and "now what is it all about".
+    _q_words = {"what", "how", "why", "when", "where", "who", "which",
+                "can", "could", "does", "do", "will", "would",
+                "tell", "show", "explain"}
+    if any(w in _q_words for w in msg_lower.split()):
+        return "QUESTION"
 
     # ── SEMANTIC RESCUE LAYER ────────────────────────────────────────────────
     # Fires ONLY when every rule-based check above has failed (we are about to
@@ -2101,22 +2122,47 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         return {"response": res, "tier": 1, "streamed": False}
 
     # QUESTION in INTRO state — user asks something before confirming availability.
-    # Answer it using RAG context then re-ask "Is this a good time to talk?"
-    # Without this, the Tier 3 prompt in INTRO re-introduces instead of answering.
+    # Answer it using hardcoded PPE/Anomaly context then re-ask availability.
+    # If message also contains an affirmative ("yes what is this about"), treat
+    # the yes as confirmation — move state to INDUSTRY_PITCH and count as Q1.
     if global_intent in ("QUESTION", "REQUEST_MORE_INFO") and session.get("state") == "INTRO":
-        try:
-            docs = vector_store.similarity_search(message, k=3)
-            context = "\n".join(doc.page_content[:400] for doc in docs)
-        except Exception:
-            context = "E16 AI specializes in AI, XR, and computer vision solutions for enterprises."
-        _prompt = (
-            f"You are AI Sales Assistant, a senior solutions consultant at E16 AI.\n"
-            f"Use this context to answer the prospect's question directly and concisely:\n\"\"\"\n{context}\n\"\"\"\n\n"
-            f"Prospect asked: \"{message}\"\n"
-            f"Answer in 1–2 sentences max. Do not mention pricing exact numbers — say it depends on scope and suggest a quick call. "
-            f"End with: \"Is this a good time to talk?\"\n"
-            f"Rules: be warm, no jargon, never re-introduce yourself."
+        _intro_context = (
+            "E16 AI builds two core AI products for enterprises:\n"
+            "1. AI-Powered PPE Safety Compliance & Workplace Hazard Detection System — uses computer vision to detect "
+            "PPE non-compliance in real-time, preventing workplace accidents and injuries.\n"
+            "2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — detects "
+            "defective parts on production lines in real-time, reducing waste and improving product quality.\n"
+            "These solutions are deployed in manufacturing, automotive, leather, and industrial sectors."
         )
+        # Detect compound "yes + question" — user confirmed AND asked in one utterance
+        _affirmative_words = {"yes", "yeah", "yep", "sure", "okay", "ok", "absolutely", "definitely"}
+        _has_affirmative = any(w in _affirmative_words for w in msg_lower.split())
+        if _has_affirmative:
+            # Move state forward and count as Q1
+            transition_state(session, "interest_confirmed")
+            lead_industry = session.get("lead", {}).get("industry", "")
+            if lead_industry:
+                transition_state(session, "industry_provided")
+            user_q_count = session.get("user_question_count", 0) + 1
+            session["user_question_count"] = user_q_count
+            logger.info(f"📡 QUESTION+AFFIRMATIVE-in-INTRO | state→{session['state']} | q_count={user_q_count}")
+            _prompt = (
+                f"You are AI Sales Assistant for E16 AI.\n"
+                f"E16 AI's products:\n{_intro_context}\n\n"
+                f"Prospect asked: \"{message}\"\n"
+                f"Answer in 1–2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI. "
+                f"End with a discovery question about their industry or operations.\n"
+                f"Rules: be warm, direct, max 35 words."
+            )
+        else:
+            _prompt = (
+                f"You are AI Sales Assistant for E16 AI.\n"
+                f"E16 AI's products:\n{_intro_context}\n\n"
+                f"Prospect asked: \"{message}\"\n"
+                f"Answer in 1–2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI. "
+                f"End with: \"Is this a good time to talk?\"\n"
+                f"Rules: be warm, direct, max 35 words."
+            )
         res = _fast_groq_call(_prompt, max_tokens=80)
         logger.info("📡 QUESTION-in-INTRO handled | answered then re-asked availability")
         history.append({"role": "user", "content": message})
@@ -2127,7 +2173,15 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     # Immediate meeting transition across ALL states (Priority 2)
     if global_intent == "MEETING_REQUEST":
         session["meeting_confirmed"] = True
-        transition_state(session, "meeting_accepted")
+        # If user explicitly requests a visit/demo, bypass guards and go to MEETING_SCHEDULING
+        _early_states = ("INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK")
+        if session["state"] in _early_states:
+            session["qualified_lead"] = True
+            session["meeting_ask_sent"] = True
+            session["state"] = "MEETING_SCHEDULING"
+            logger.info("🚀 Explicit MEETING_REQUEST → MEETING_SCHEDULING directly")
+        else:
+            transition_state(session, "meeting_accepted")
         session["pending_scheduling"] = False
         logger.info("🚀 MEETING_REQUEST -> meeting_confirmed=True, transitioning via transition_state")
     is_question = (global_intent in ("QUESTION", "REQUEST_MORE_INFO", "OBJECTION"))
@@ -2160,7 +2214,18 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         session["finalized"] = False
     # 2. NEW TOPIC DETECTION (REOPEN)
     if session["state"] == "CLOSED":
-        if any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
+        # Changed mind after rejection — detect affirmative + meeting intent
+        _changed_mind_signals = ["actually", "wait", "yes", "okay", "let's", "lets", "schedule", "do it", "go ahead", "changed my mind"]
+        _is_changed_mind = (
+            global_intent in ("MEETING_REQUEST", "AFFIRMATIVE") or
+            (global_intent == "QUESTION" and any(w in msg_lower for w in _changed_mind_signals))
+        )
+        if _is_changed_mind and len(session.get("qualification_signals", [])) >= 1:
+            logger.info("🔄 Changed mind detected — reopening to MEETING_ASK")
+            session["state"] = "MEETING_ASK"
+            session["finalized"] = False
+            session["meeting_confirmed"] = False
+        elif any(kw in msg_lower for kw in NEW_TOPIC_KEYWORDS):
             logger.info("🆕 New topic detected — reopening session")
             transition_state(session, "reset_to_discovery")
             session["finalized"] = False
@@ -2168,6 +2233,56 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         session["detail_depth"] = 0
 
     initial_state = session["state"]
+
+    # Track user question count — when user asks questions (not answers them)
+    # Count=1 → answer | Count=2 → answer + push to MEETING_ASK | Count=3 → AI disclosure
+    if global_intent in ("QUESTION", "REQUEST_MORE_INFO"):
+        user_q_count = session.get("user_question_count", 0) + 1
+        session["user_question_count"] = user_q_count
+        logger.info(f"❓ User question count: {user_q_count}")
+        if user_q_count == 2 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
+            session["qualified_lead"] = True
+            transition_state(session, "qualified_lead")
+            logger.info("🚀 User question count=2 → pushing to MEETING_ASK")
+        if user_q_count >= 3:
+            res = ("I'm sorry — I'm just an AI assistant and can only cover so much. "
+                   "If you'd like to know more, I'd suggest we set up a meeting with our team. "
+                   "Would that work for you?")
+            logger.info("🤖 User question count=3 → AI disclosure")
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
+
+    # If intent=OTHER in active sales states, run a quick Groq check to see if
+    # the user is actually asking a question (_q_words missed it — "can", "will",
+    # "is", "are", "could" etc.). If YES, flip to QUESTION so universal interrupt fires.
+    if is_other and initial_state in ("INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"):
+        _is_q = _fast_groq_call(
+            f'User said: "{message}". Are they asking a question about the product or service? '
+            f'Reply YES or NO only.',
+            max_tokens=5
+        ).strip().upper()
+        logger.info(f"🔍 OTHER→question check | groq={_is_q!r}")
+        if _is_q.startswith("Y"):
+            is_other = False
+            is_question = True
+            user_q_count = session.get("user_question_count", 0) + 1
+            session["user_question_count"] = user_q_count
+            logger.info(f"❓ OTHER reclassified as QUESTION | user_q_count={user_q_count}")
+            if user_q_count == 2 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
+                session["qualified_lead"] = True
+                transition_state(session, "qualified_lead")
+                logger.info("🚀 User question count=2 (via OTHER) → pushing to MEETING_ASK")
+            if user_q_count >= 3:
+                res = ("I'm sorry — I'm just an AI assistant and can only cover so much. "
+                       "If you'd like to know more, I'd suggest we set up a meeting with our team. "
+                       "Would that work for you?")
+                logger.info("🤖 User question count=3 (via OTHER) → AI disclosure")
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": res})
+                session_store.save(session_id, session)
+                return {"response": res, "tier": 1, "streamed": False}
 
     has_discovery = any(kw in msg_lower for kw in ["project", "explain", "tell me", "show me", "work", "know", "first", "before", "atleast"])
     has_scheduling = any(kw in msg_lower for kw in ["book", "meeting", "schedule", "demo"])
@@ -2522,11 +2637,9 @@ INSTRUCTION:
             if score >= MIN_SIGNALS_FOR_MEETING:
                 transition_state(session, "qualified_lead")
                 transition_rule_matched = "qualified_lead"
-                logger.info(
-                    f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score} >= {MIN_SIGNALS_FOR_MEETING})"
-                )
+                logger.info(f"🚀 DISCOVERY → MEETING_ASK (qualification score: {score})")
             else:
-                transition_rule_skipped_reason = f"Qualification score ({score}) below threshold ({MIN_SIGNALS_FOR_MEETING})"
+                transition_rule_skipped_reason = f"Qualification score ({score}) below threshold"
         elif state_now == "MEETING_ASK":
             EXPLICIT_DEMO_SIGNALS = {
                 "yes", "yeah", "sure", "absolutely", "ok", "okay", "sounds good",
@@ -2593,7 +2706,8 @@ INSTRUCTION:
                 context = "No industry confirmed yet. Do NOT discuss specific projects like quality inspection, safety compliance, or Eduverse. Pitch E16 AI at a high level (general value proposition: AI and XR solutions to automate workflows, improve operational efficiency, and reduce manual effort) and ask: 'Just so I can be relevant, what sector does your organization operate in?'"
             else:
                 if lead_industry:
-                    search_query = f"{lead_industry} {message}"
+                    # Always bias retrieval toward PPE and Anomaly Detection — core products
+                    search_query = f"{lead_industry} PPE safety compliance anomaly detection defective parts {message}"
                 try:
                     # Use tighter retrieval in later stages (industry pitch / discovery)
                     k_val = 2 if session.get("state") in ["INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"] else 4
@@ -2603,6 +2717,8 @@ INSTRUCTION:
                     logger.error(f"⚠️ Vector search failed: {search_err}")
                     context = "E16 AI specializes in AR, VR, Mixed Reality and Spatial AI solutions for enterprise and education."
         
+        # (User question count handled earlier in the flow)
+
         # ── QUESTION INTERRUPT during MEETING_SCHEDULING ─────────────────────
         # Intent-first: if the user asks a question while we're collecting slots,
         # answer it first, then explicitly re-ask the pending scheduling question.
@@ -2638,6 +2754,40 @@ INSTRUCTION:
             history.append({"role": "agent", "content": res})
             session_store.save(session_id, session)
             return {"response": res, "tier": 3, "streamed": False}
+
+        # ── UNIVERSAL QUESTION INTERRUPT — all remaining states ──────────────
+        # State stays unchanged. Answer question with RAG, then re-ask last pending Q.
+        # Does NOT use state system prompt — avoids conflict where state overrides answer.
+        if is_question and session["state"] in ("DISCOVERY", "INDUSTRY_PITCH", "MEETING_ASK"):
+            lead_industry = session.get("lead", {}).get("industry", "your sector")
+            try:
+                _qdocs = vector_store.similarity_search(
+                    f"{lead_industry} PPE safety compliance anomaly detection {message}", k=3
+                )
+                _qcontext = "\n".join(doc.page_content[:400] for doc in _qdocs)
+            except Exception:
+                _qcontext = "E16 AI builds AI-Powered PPE Safety Compliance and Quality Anomaly Detection systems for enterprises."
+            # If state just moved to MEETING_ASK (from question count=3), always use demo ask
+            if session["state"] == "MEETING_ASK":
+                _resume_q = "Would a short 15-minute demo make sense so we can walk you through our solutions?"
+            else:
+                _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
+                _last_q = next((s.strip() for s in reversed(_last_bot.split("?")) if s.strip()), "")
+                _resume_q = (_last_q + "?") if _last_q else "Would a short 15-minute discussion make sense?"
+            _qprompt = (
+                f"You are an AI Sales Assistant for E16 AI (PPE Safety Compliance & Anomaly Detection).\n"
+                f"Industry: {lead_industry}. Use this context to answer:\n\"\"\"\n{_qcontext}\n\"\"\"\n\n"
+                f"Prospect asked: \"{message}\"\n"
+                f"Answer directly in 1-2 sentences using the context. Focus on PPE Safety or Anomaly Detection.\n"
+                f"Then say: \"{_resume_q}\"\n"
+                f"Rules: max 35 words total. No lists. Never repeat the question."
+            )
+            res = _fast_groq_call(_qprompt, max_tokens=80)
+            logger.info(f"❓ Universal question interrupt | state={session['state']} | resume={_resume_q!r}")
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 2, "streamed": False}
 
         if session["state"] == "MEETING_SCHEDULING" and not is_question and not is_discussion:
             slots = session["slots"]
