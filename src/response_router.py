@@ -2122,9 +2122,10 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         return {"response": res, "tier": 1, "streamed": False}
 
     # QUESTION in INTRO state — user asks something before confirming availability.
-    # Answer it using hardcoded PPE/Anomaly context then re-ask availability.
-    # If message also contains an affirmative ("yes what is this about"), treat
-    # the yes as confirmation — move state to INDUSTRY_PITCH and count as Q1.
+    # Uses a separate intro_question_count (not user_question_count) so INTRO
+    # questions don't eat into the post-INTRO disclosure limit.
+    # After 2 INTRO questions → treat as interested, move to INDUSTRY_PITCH.
+    # If message also contains an affirmative ("yes what is this about") → move immediately.
     if global_intent in ("QUESTION", "REQUEST_MORE_INFO") and session.get("state") == "INTRO":
         _intro_context = (
             "E16 AI builds two core AI products for enterprises:\n"
@@ -2134,24 +2135,28 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             "defective parts on production lines in real-time, reducing waste and improving product quality.\n"
             "These solutions are deployed in manufacturing, automotive, leather, and industrial sectors."
         )
-        # Detect compound "yes + question" — user confirmed AND asked in one utterance
         _affirmative_words = {"yes", "yeah", "yep", "sure", "okay", "ok", "absolutely", "definitely"}
         _has_affirmative = any(w in _affirmative_words for w in msg_lower.split())
-        if _has_affirmative:
-            # Move state forward and count as Q1
+
+        # Increment INTRO-specific counter (separate from post-INTRO user_question_count)
+        _intro_q_count = session.get("intro_question_count", 0) + 1
+        session["intro_question_count"] = _intro_q_count
+        logger.info(f"📡 INTRO question count: {_intro_q_count}")
+
+        _move_forward = _has_affirmative or _intro_q_count >= 1
+
+        if _move_forward:
             transition_state(session, "interest_confirmed")
             lead_industry = session.get("lead", {}).get("industry", "")
             if lead_industry:
                 transition_state(session, "industry_provided")
-            user_q_count = session.get("user_question_count", 0) + 1
-            session["user_question_count"] = user_q_count
-            logger.info(f"📡 QUESTION+AFFIRMATIVE-in-INTRO | state→{session['state']} | q_count={user_q_count}")
+            logger.info(f"📡 QUESTION-in-INTRO → moving to {session['state']} (affirmative={_has_affirmative}, intro_q={_intro_q_count})")
             _prompt = (
                 f"You are AI Sales Assistant for E16 AI.\n"
                 f"E16 AI's products:\n{_intro_context}\n\n"
                 f"Prospect asked: \"{message}\"\n"
                 f"Answer in 1–2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI. "
-                f"End with a discovery question about their industry or operations.\n"
+                f"End with exactly: 'Are there manual processes on your team you'd like to automate or improve?'\n"
                 f"Rules: be warm, direct, max 35 words."
             )
         else:
@@ -2234,21 +2239,26 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
 
     initial_state = session["state"]
 
-    # Track user question count — when user asks questions (not answers them)
-    # Count=1 → answer | Count=2 → answer + push to MEETING_ASK | Count=3 → AI disclosure
+    # Track user question count (post-INTRO only)
+    # Count=1 → answer + push to MEETING_ASK (demo ask)
+    # Count=2 → AI disclosure + ask for email
+    _DISCLOSURE_MSG = (
+        "I'm sorry — I'm just an AI assistant and can only cover so much about our "
+        "AI (Artificial Intelligence)-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System and our "
+        "AI (Artificial Intelligence)-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System. "
+        "Could I get your email address so our team can reach out to you directly?"
+    )
     if global_intent in ("QUESTION", "REQUEST_MORE_INFO"):
         user_q_count = session.get("user_question_count", 0) + 1
         session["user_question_count"] = user_q_count
         logger.info(f"❓ User question count: {user_q_count}")
-        if user_q_count == 2 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
+        if user_q_count == 1 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
             session["qualified_lead"] = True
             transition_state(session, "qualified_lead")
-            logger.info("🚀 User question count=2 → pushing to MEETING_ASK")
-        if user_q_count >= 3:
-            res = ("I'm sorry — I'm just an AI assistant and can only cover so much. "
-                   "If you'd like to know more, I'd suggest we set up a meeting with our team. "
-                   "Would that work for you?")
-            logger.info("🤖 User question count=3 → AI disclosure")
+            logger.info("🚀 User question count=1 → pushing to MEETING_ASK")
+        if user_q_count >= 2:
+            res = _DISCLOSURE_MSG
+            logger.info("🤖 User question count=2 → AI disclosure + email ask")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
             session_store.save(session_id, session)
@@ -2270,15 +2280,13 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             user_q_count = session.get("user_question_count", 0) + 1
             session["user_question_count"] = user_q_count
             logger.info(f"❓ OTHER reclassified as QUESTION | user_q_count={user_q_count}")
-            if user_q_count == 2 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
+            if user_q_count == 1 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
                 session["qualified_lead"] = True
                 transition_state(session, "qualified_lead")
-                logger.info("🚀 User question count=2 (via OTHER) → pushing to MEETING_ASK")
-            if user_q_count >= 3:
-                res = ("I'm sorry — I'm just an AI assistant and can only cover so much. "
-                       "If you'd like to know more, I'd suggest we set up a meeting with our team. "
-                       "Would that work for you?")
-                logger.info("🤖 User question count=3 (via OTHER) → AI disclosure")
+                logger.info("🚀 User question count=1 (via OTHER) → pushing to MEETING_ASK")
+            if user_q_count >= 2:
+                res = _DISCLOSURE_MSG
+                logger.info("🤖 User question count=2 (via OTHER) → AI disclosure + email ask")
                 history.append({"role": "user", "content": message})
                 history.append({"role": "agent", "content": res})
                 session_store.save(session_id, session)
@@ -2382,6 +2390,20 @@ INSTRUCTION:
 
     # 0. FAST-PATH: Tier 1 regex BEFORE expensive intent detection
     # Only when NOT in scheduling states (scheduling needs detect_intent for slot-aware goodbyes)
+    # EXCEPTION: if user is in MEETING_ASK and already asked 1 question, return disclosure
+    # instead of FAQ so the count fires consistently regardless of Groq classifier output.
+    if session["state"] == "MEETING_ASK" and session.get("user_question_count", 0) >= 2:
+        _DISCLOSURE_EARLY = (
+            "I'm sorry — I'm just an AI assistant and can only cover so much about our "
+            "AI (Artificial Intelligence)-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System and our "
+            "AI (Artificial Intelligence)-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System. "
+            "Could I get your email address so our team can reach out to you directly?"
+        )
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": _DISCLOSURE_EARLY})
+        session_store.save(session_id, session)
+        return {"response": _DISCLOSURE_EARLY, "tier": 1, "streamed": False}
+
     if session["state"] not in ["MEETING_SCHEDULING", "MEETING_BOOKED"]:
         early_regex_hit = match_regex(message)
         if early_regex_hit:
