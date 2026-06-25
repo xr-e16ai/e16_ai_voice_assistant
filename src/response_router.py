@@ -1664,6 +1664,7 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
         r"\bwant (a |the )?demo\b",
         r"\bwould love (a |the )?demo\b",
         r"\blet's schedule\b",
+        r"\blets schedule\b",
         r"\blet's set up a (call|meeting|demo)\b",
         r"\bwhen can we (connect|talk|meet)\b",
         r"\bcan we connect\b",
