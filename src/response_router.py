@@ -284,7 +284,7 @@ FAQ_PATTERNS = [
             r"\bwhat does (the company|your company) do\b",
             r"\bwhat do you guys do\b",
         ],
-        "answer": "We are E16 AI XR Technology Pvt Ltd, a company specializing in Extended Reality (XR), Artificial Intelligence (AI), Machine Learning (ML), and Spatial AI solutions. What industry are you in?"
+        "answer": "We help enterprises prevent workplace accidents with our AI-Powered PPE Safety Compliance & Workplace Hazard Detection System, and improve product quality with our AI-Powered Quality Defective Parts Anomaly Detection System. Are there manual processes on your team you'd like to automate or improve?"
     },
     {
         "patterns": [
@@ -2251,13 +2251,13 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         user_q_count = session.get("user_question_count", 0) + 1
         session["user_question_count"] = user_q_count
         logger.info(f"❓ User question count: {user_q_count}")
-        if user_q_count == 1 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
+        if user_q_count == 2 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
             session["qualified_lead"] = True
             transition_state(session, "qualified_lead")
-            logger.info("🚀 User question count=1 → pushing to MEETING_ASK")
-        if user_q_count >= 2:
+            logger.info("🚀 User question count=2 → pushing to MEETING_ASK")
+        if user_q_count >= 3:
             res = _DISCLOSURE_MSG
-            logger.info("🤖 User question count=2 → AI disclosure + email ask")
+            logger.info("🤖 User question count=3 → AI disclosure + email ask")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
             session_store.save(session_id, session)
@@ -2279,13 +2279,13 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             user_q_count = session.get("user_question_count", 0) + 1
             session["user_question_count"] = user_q_count
             logger.info(f"❓ OTHER reclassified as QUESTION | user_q_count={user_q_count}")
-            if user_q_count == 1 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
+            if user_q_count == 2 and initial_state not in ("MEETING_ASK", "MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"):
                 session["qualified_lead"] = True
                 transition_state(session, "qualified_lead")
-                logger.info("🚀 User question count=1 (via OTHER) → pushing to MEETING_ASK")
-            if user_q_count >= 2:
+                logger.info("🚀 User question count=2 (via OTHER) → pushing to MEETING_ASK")
+            if user_q_count >= 3:
                 res = _DISCLOSURE_MSG
-                logger.info("🤖 User question count=2 (via OTHER) → AI disclosure + email ask")
+                logger.info("🤖 User question count=3 (via OTHER) → AI disclosure + email ask")
                 history.append({"role": "user", "content": message})
                 history.append({"role": "agent", "content": res})
                 session_store.save(session_id, session)
@@ -2391,7 +2391,7 @@ INSTRUCTION:
     # Only when NOT in scheduling states (scheduling needs detect_intent for slot-aware goodbyes)
     # EXCEPTION: if user is in MEETING_ASK and already asked 1 question, return disclosure
     # instead of FAQ so the count fires consistently regardless of Groq classifier output.
-    if session["state"] == "MEETING_ASK" and session.get("user_question_count", 0) >= 2:
+    if session["state"] == "MEETING_ASK" and session.get("user_question_count", 0) >= 3:
         _DISCLOSURE_EARLY = (
             "I'm sorry — I'm just an AI assistant and can only cover so much about our "
             "AI (Artificial Intelligence)-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System and our "
@@ -2547,7 +2547,8 @@ INSTRUCTION:
             )
     else:
         # 7. Tier 2 — direct Chroma retrieval
-        direct_hit = try_direct_retrieval(message, vector_store, session)
+        # Skip if is_question — universal interrupt handles questions with hardcoded PPE context
+        direct_hit = None if is_question else try_direct_retrieval(message, vector_store, session)
         if direct_hit:
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": direct_hit})
@@ -2781,27 +2782,28 @@ INSTRUCTION:
         # Does NOT use state system prompt — avoids conflict where state overrides answer.
         if is_question and session["state"] in ("DISCOVERY", "INDUSTRY_PITCH", "MEETING_ASK"):
             lead_industry = session.get("lead", {}).get("industry", "your sector")
-            try:
-                _qdocs = vector_store.similarity_search(
-                    f"{lead_industry} PPE safety compliance anomaly detection {message}", k=3
-                )
-                _qcontext = "\n".join(doc.page_content[:400] for doc in _qdocs)
-            except Exception:
-                _qcontext = "E16 AI builds AI-Powered PPE Safety Compliance and Quality Anomaly Detection systems for enterprises."
-            # If state just moved to MEETING_ASK (from question count=3), always use demo ask
+            # Use hardcoded PPE context — never RAG, to prevent XR contamination
+            _qcontext = (
+                "E16 AI builds two core AI products:\n"
+                "1. AI-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System — "
+                "uses computer vision to detect PPE non-compliance in real-time, preventing workplace accidents.\n"
+                "2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — "
+                "detects defective parts on production lines in real-time, reducing waste and improving product quality."
+            )
             if session["state"] == "MEETING_ASK":
                 _resume_q = "Could I get your email address so our team can reach out to you directly?"
             else:
                 _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
                 _last_q = next((s.strip() for s in reversed(_last_bot.split("?")) if s.strip()), "")
-                _resume_q = (_last_q + "?") if _last_q else "Would a short 15-minute discussion make sense?"
+                _resume_q = (_last_q + "?") if _last_q else "Are there manual processes on your team you'd like to automate or improve?"
             _qprompt = (
-                f"You are an AI Sales Assistant for E16 AI (PPE Safety Compliance & Anomaly Detection).\n"
-                f"Industry: {lead_industry}. Use this context to answer:\n\"\"\"\n{_qcontext}\n\"\"\"\n\n"
+                f"You are an AI Sales Assistant for E16 AI.\n"
+                f"Industry: {lead_industry}.\n"
+                f"E16 AI's products:\n{_qcontext}\n\n"
                 f"Prospect asked: \"{message}\"\n"
-                f"Answer directly in 1-2 sentences using the context. Focus on PPE Safety or Anomaly Detection.\n"
+                f"Answer in 1-2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI.\n"
                 f"Then say: \"{_resume_q}\"\n"
-                f"Rules: max 35 words total. No lists. Never repeat the question."
+                f"Rules: max 40 words total. No lists."
             )
             res = _fast_groq_call(_qprompt, max_tokens=80)
             logger.info(f"❓ Universal question interrupt | state={session['state']} | resume={_resume_q!r}")
