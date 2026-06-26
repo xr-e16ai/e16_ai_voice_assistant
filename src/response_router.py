@@ -2763,9 +2763,10 @@ INSTRUCTION:
                 f"The lead is in the {lead_industry} sector. Use this retrieved context to answer their question:\n"
                 f"\"\"\"\n{context}\n\"\"\"\n\n"
                 f"The prospect is scheduling a meeting and just asked: \"{message}\"\n"
-                f"Answer their question warmly and directly using the retrieved context above. If the context does not contain enough information, provide a brief high-level explanation of E16 AI as an enterprise AI/XR solutions company.\n"
+                f"Answer their question warmly using ONLY the retrieved context above. If the context does not contain the answer, say: 'Our team will share those details when they reach out to you.'\n"
+                f"Never invent facts, locations, or statistics not in the context above. Never mention XR, VR, AR.\n"
                 f"Then, without asking for extra detail, say: \"{resume_q}\"\n"
-                f"Rules: max 2 sentences. Do NOT ask for personal details. Never echo or repeat the user's question verbatim."
+                f"Rules: max 2 sentences. Do NOT ask for personal details except email id. Never echo or repeat the user's question verbatim."
             )
             res = _fast_groq_call(_interrupt_prompt, max_tokens=80)
             logger.info(
@@ -2790,22 +2791,47 @@ INSTRUCTION:
                 "2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — "
                 "detects defective parts on production lines in real-time, reducing waste and improving product quality."
             )
+            # Keyword check for off-topic and metric questions → disclosure immediately, no Groq.
+            _DISCLOSURE_WORDS = {
+                # Company info
+                "located", "location", "headquarter", "office", "founded", "founder",
+                "employees", "staff", "team size", "investors", "funding", "revenue",
+                "clients", "customers", "countries", "regions",
+                # Metrics that require inventing numbers
+                "accuracy", "percent", "precision", "recall", "uptime",
+                "benchmark", "success rate", "detection rate", "false positive"
+            }
+            if any(w in msg_lower for w in _DISCLOSURE_WORDS):
+                logger.info(f"🔢 Off-topic/metric keyword detected → disclosure | msg={message!r}")
+                res = _DISCLOSURE_MSG
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": res})
+                session_store.save(session_id, session)
+                return {"response": res, "tier": 1, "streamed": False}
+
             if session["state"] == "MEETING_ASK":
                 _resume_q = "I will arrange our sales to contact you for a meeting and demo arrangements. May I have your email?"
             else:
                 _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
-                _last_q = next((s.strip() for s in reversed(_last_bot.split("?")) if s.strip()), "")
-                _resume_q = (_last_q + "?") if _last_q else "Are there manual processes on your team you'd like to automate or improve?"
+                # Extract only the last sentence ending with "?" not entire message
+                _sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', _last_bot) if s.strip()]
+                _last_q = next((s for s in reversed(_sentences) if s.endswith("?")), "")
+                _resume_q = _last_q if _last_q else "Are there manual processes on your team you'd like to automate or improve?"
             _qprompt = (
                 f"You are an AI Sales Assistant for E16 AI.\n"
                 f"Industry: {lead_industry}.\n"
                 f"E16 AI's products:\n{_qcontext}\n\n"
                 f"Prospect asked: \"{message}\"\n"
                 f"Answer in 1-2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI.\n"
-                f"Then say: \"{_resume_q}\"\n"
-                f"Rules: max 40 words total. No lists."
+                f"If the question is NOT about PPE safety or quality defect detection, reply with exactly: "
+                f"\"I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?\"\n"
+                f"Otherwise end with: \"{_resume_q}\"\n"
+                f"Rules: max 40 words total. No lists. Never invent facts, locations, or statistics."
             )
             res = _fast_groq_call(_qprompt, max_tokens=80)
+            # Guarantee _resume_q always appears — Groq sometimes drops it due to token limits
+            if _resume_q not in res:
+                res = res.rstrip().rstrip("(").rstrip() + "\n\n" + _resume_q
             logger.info(f"❓ Universal question interrupt | state={session['state']} | resume={_resume_q!r}")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
