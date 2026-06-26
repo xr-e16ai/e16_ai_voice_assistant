@@ -2244,9 +2244,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     # Count=1 → answer + push to MEETING_ASK (demo ask)
     # Count=2 → AI disclosure + ask for email
     _DISCLOSURE_MSG = (
-        "I'm sorry — I'm just an AI assistant and can only cover so much about our "
-        "AI (Artificial Intelligence)-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System and our "
-        "AI (Artificial Intelligence)-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System. "
+        "I'm sorry — I'm just an AI assistant and can only cover so much. "
         "Could I get your email address so our team can reach out to you directly?"
     )
     if global_intent in ("QUESTION", "REQUEST_MORE_INFO"):
@@ -2792,7 +2790,7 @@ INSTRUCTION:
                 _qcontext = "E16 AI builds AI-Powered PPE Safety Compliance and Quality Anomaly Detection systems for enterprises."
             # If state just moved to MEETING_ASK (from question count=3), always use demo ask
             if session["state"] == "MEETING_ASK":
-                _resume_q = "Would a short 15-minute demo make sense so we can walk you through our solutions?"
+                _resume_q = "Could I get your email address so our team can reach out to you directly?"
             else:
                 _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
                 _last_q = next((s.strip() for s in reversed(_last_bot.split("?")) if s.strip()), "")
