@@ -362,7 +362,7 @@ INSTRUCTION:
 - If in MEETING_ASK: "Just to clarify, would you be open to a short discussion?"
 - If in MEETING_SCHEDULING: "Would an online meeting work for you, or would you prefer to meet in person?"
 - If in EMAIL_COLLECTION: "Could you share the best email address for the invite?"
-- If in INTRO: "Sorry, I didn't quite catch that. Would you be interested in learning more about what we do?"
+- If in INTRO: "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
 4. Limit your response to 1-2 short sentences.
 5. Do NOT advance the conversation, request an email, or pitch a new capability.
 """

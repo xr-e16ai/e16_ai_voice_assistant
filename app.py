@@ -463,10 +463,11 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                     if _meta:
                         session["lead"]["name"]     = _meta.get("Person name") or _meta.get("name", "")
                         session["lead"]["company"]  = _meta.get("Company Name") or _meta.get("company", "")
-                        session["lead"]["industry"] = _meta.get("Industry") or _meta.get("industry", "")
+                        session["lead"]["industry"] = _meta.get("Industry") or _meta.get("industry", "") or "Automotive"
                         logger.info(f"📋 Lead loaded via Retell API | industry={session['lead']['industry']} | phone={_phone}")
                     else:
-                        logger.info(f"⚠️ No metadata in Retell call | call_id={call_id}")
+                        logger.info(f"⚠️ No metadata in Retell call — defaulting industry to Automotive | call_id={call_id}")
+                        session["lead"]["industry"] = "Automotive"
     except Exception as _e:
         logger.error(f"❌ Retell API call fetch failed: {_e}")
 
