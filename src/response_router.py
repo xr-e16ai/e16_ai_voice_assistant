@@ -262,7 +262,7 @@ FAQ_PATTERNS = [
         "patterns": [
             r"^\s*(hi|hello|hey|greetings)\b.*$"
         ],
-        "answer": "Hello! I'm the E16 AI assistant. We build XR and AI solutions for enterprises. Would you be interested in learning more about it?"
+        "answer": "Hello! I'm the E16 AI assistant. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Is this a good time to talk?"
     },
     {
         "patterns": [
@@ -323,7 +323,7 @@ FAQ_PATTERNS = [
             r"tamil",
             r"தமிழ்",
         ],
-        "answer": "We are based in Chennai! Our solutions are built for enterprise clients across India. Would you like to explore how our XR technology can work for your team?"
+        "answer": "We are based in Chennai! Our AI (Artificial Intelligence) and ML (Machine Learning) solutions are built for enterprise clients across India. Is this a good time to talk?"
     },
 ]
 
@@ -381,7 +381,7 @@ Industry: {lead.get('industry', 'Unknown')}
 """
     slots = session.get("slots", {})
     
-    base_rules = """You are an AI Sales Assistant for E16 AI XR Technology Pvt Ltd.
+    base_rules = """You are an AI Sales Assistant for E16 AI.
 IDENTITY: AI Assistant. Professional, punchy, direct.
 Never say you are Maya, a human sales rep. You are an AI assistant.
 RULES: 1-2 natural sentences (max 35 words). Use contractions. No lists.
@@ -599,7 +599,7 @@ QUALIFICATION SUMMARY: {qual_summary}
 YOUR RESPONSE MUST FOLLOW THIS EXACT THREE-PART STRUCTURE:
 1. SUMMARY (1 sentence): Start with "Based on what you've shared, {qual_summary}."
 2. RELEVANCE (1 sentence): Explain concisely why E16 AI is the right fit for this specific challenge. Use retrieved context.
-3. ASK (1 sentence): "Would a short 15-minute discussion make sense?"
+3. ASK (1 sentence): ""
 
 RULES:
 - Exactly 3 sentences. No more, no less.
@@ -1293,7 +1293,7 @@ CRITICAL RULES:
             "INDUSTRY_COLLECTION": "Just so I can be relevant — what sector does your organization operate in?",
             "INDUSTRY_PITCH": "Does your production line currently perform manual quality inspections?",
             "DISCOVERY": peek_next_discovery_question(session) or "Could you tell me more about your current processes?",
-            "MEETING_ASK": "Would a short 15-minute discussion make sense?",
+            "MEETING_ASK": "I will arrange our sales to contact you for a meeting and demo arrangements. May I have your email?",
             "MEETING_SCHEDULING": "Would an online meeting work for you, or would you prefer to meet in person?",
             "EMAIL_COLLECTION": "What's your email address so we can send the calendar invite?",
             "NAME_COLLECTION": "Could you please spell your full name for the invite?"
@@ -2244,7 +2244,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     # Count=1 → answer + push to MEETING_ASK (demo ask)
     # Count=2 → AI disclosure + ask for email
     _DISCLOSURE_MSG = (
-        "I'm sorry — I'm just an AI assistant and can only cover so much. "
+        "I'm sorry — I'm just an AI assistant."
         "Could I get your email address so our team can reach out to you directly?"
     )
     if global_intent in ("QUESTION", "REQUEST_MORE_INFO"):
@@ -2791,7 +2791,7 @@ INSTRUCTION:
                 "detects defective parts on production lines in real-time, reducing waste and improving product quality."
             )
             if session["state"] == "MEETING_ASK":
-                _resume_q = "Could I get your email address so our team can reach out to you directly?"
+                _resume_q = "I will arrange our sales to contact you for a meeting and demo arrangements. May I have your email?"
             else:
                 _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
                 _last_q = next((s.strip() for s in reversed(_last_bot.split("?")) if s.strip()), "")

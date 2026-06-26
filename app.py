@@ -266,7 +266,7 @@ async def make_calls(file: UploadFile = File(...)):
             except Exception as e:
                 results.append({"phone": phone, "status": "error", "error": str(e)})
 
-            await asyncio.sleep(5)  # 5s between calls — matches Retell batch UI internal pacing
+            await asyncio.sleep(180)  # 3 min between calls — prevents SIP 429 and Groq rate limits
 
     return {"status": "ok", "calls_initiated": len(results), "results": results}
 
