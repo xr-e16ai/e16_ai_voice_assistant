@@ -362,7 +362,7 @@ INSTRUCTION:
 - If in MEETING_ASK: "Just to clarify, would you be open to a short discussion?"
 - If in MEETING_SCHEDULING: "Would an online meeting work for you, or would you prefer to meet in person?"
 - If in EMAIL_COLLECTION: "Could you share the best email address for the invite?"
-- If in INTRO: "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
+- If in INTRO: "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
 4. Limit your response to 1-2 short sentences.
 5. Do NOT advance the conversation, request an email, or pitch a new capability.
 """
@@ -504,7 +504,7 @@ E16 AI's TWO core products to ALWAYS pitch together:
 2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — detects defective parts on production lines in real-time, reducing waste and improving product quality.
 
 YOUR RESPONSE MUST FOLLOW THIS EXACT STRUCTURE (4 sentences):
-1. "[Industry] is a great fit for what we do."
+1. "The {industry} industry is a great fit for what we do."
 2. "Our AI-Powered PPE Safety Compliance & Workplace Hazard Detection System [one benefit for {industry}]."
 3. "Our AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System [one benefit for {industry}]."
 4. {question_instruction if question_instruction else 'Are there manual processes on your team you would like to automate or improve?'}
@@ -600,7 +600,7 @@ QUALIFICATION SUMMARY: {qual_summary}
 YOUR RESPONSE MUST FOLLOW THIS EXACT THREE-PART STRUCTURE:
 1. SUMMARY (1 sentence): Start with "Based on what you've shared, {qual_summary}."
 2. RELEVANCE (1 sentence): Explain concisely why E16 AI is the right fit for this specific challenge. Use retrieved context.
-3. ASK (1 sentence): "I will arrange our sales to contact you for a meeting. May I have your email?"
+3. ASK (1 sentence): "I will arrange our sales to contact you for a meeting. May I have your email ID?"
 
 RULES:
 - Exactly 3 sentences. No more, no less.
@@ -1294,7 +1294,7 @@ CRITICAL RULES:
             "INDUSTRY_COLLECTION": "Just so I can be relevant — what sector does your organization operate in?",
             "INDUSTRY_PITCH": "Does your production line currently perform manual quality inspections?",
             "DISCOVERY": peek_next_discovery_question(session) or "Could you tell me more about your current processes?",
-            "MEETING_ASK": "I will arrange our sales to contact you for a meeting and demo arrangements. May I have your email?",
+            "MEETING_ASK": "I will arrange our sales to contact you for a meeting and demo arrangements. May I have your email ID?",
             "MEETING_SCHEDULING": "Would an online meeting work for you, or would you prefer to meet in person?",
             "EMAIL_COLLECTION": "What's your email address so we can send the calendar invite?",
             "NAME_COLLECTION": "Could you please spell your full name for the invite?"
@@ -2153,7 +2153,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         _INTRO_OFFTOPIC = {"located", "location", "headquarter", "office", "founded",
                            "employees", "based", "country", "region", "founder"}
         if any(w in msg_lower for w in _INTRO_OFFTOPIC):
-            res = "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
+            res = "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
             session_store.save(session_id, session)
@@ -2207,9 +2207,13 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     is_discussion = (global_intent == "FOLLOW_UP_DISCUSSION")
     is_other = (global_intent == "OTHER")
 
-    # If we are in INDUSTRY_COLLECTION and successfully extracted the industry, 
+    # If we are in INDUSTRY_COLLECTION and successfully extracted the industry,
     # override OTHER intent to allow transition to INDUSTRY_PITCH
     if session["state"] == "INDUSTRY_COLLECTION" and session.get("lead", {}).get("industry", "").strip():
+        is_other = False
+
+    # If pitch not delivered yet in INDUSTRY_PITCH, treat OTHER as neutral → Tier 3 delivers pitch
+    if is_other and session["state"] == "INDUSTRY_PITCH" and not session.get("pitch_delivered"):
         is_other = False
 
     # Early state downgrade for FOLLOW_UP_DISCUSSION
@@ -2452,7 +2456,7 @@ INSTRUCTION:
     # 2. DETERMINISTIC SLOT EXTRACTION (Only during scheduling)
     # Skip when the user is asking a question — e.g. "Why online meeting?" contains
     # the word "online" and would incorrectly set meeting_format=Online.
-    # If user gives email directly in MEETING_ASK (replying to "May I have your email?"),
+    # If user gives email directly in MEETING_ASK (replying to "May I have your email ID?"),
     # collect it and move to MEETING_SCHEDULING without needing explicit meeting confirmation.
     if session["state"] == "MEETING_ASK" and not is_question:
         _email_match = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
@@ -2640,6 +2644,16 @@ INSTRUCTION:
                 history.append({"role": "agent", "content": res})
                 session_store.save(session_id, session)
                 return {"response": res, "tier": 1, "streamed": False}
+        # First unintelligible in INTRO → treat as presence, deliver pitch (before refusal check)
+        if not session.get("intro_other_fired"):
+            session["intro_other_fired"] = True
+            transition_state(session, "interest_confirmed")
+            lead_industry = session.get("lead", {}).get("industry", "")
+            if lead_industry:
+                transition_state(session, "industry_provided")
+            session_store.save(session_id, session)
+            logger.info("🔄 INTRO OTHER (first) — treating as presence → pitch")
+            return _get_response_inner(message, session_id, vector_store)
         _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
         _refusal = _fast_groq_call(
             f'Sales bot asked: "{_last_bot[-120:]}"\n'
@@ -2655,7 +2669,7 @@ INSTRUCTION:
             res = "I'm sorry to bother you. Have a great day!"
         else:
             logger.info("🔄 INTRO OTHER — unclear → email ask")
-            res = "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
+            res = "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
         session_store.save(session_id, session)
@@ -2665,13 +2679,26 @@ INSTRUCTION:
         current_state_handler = "is_other handler"
         transition_rule_skipped_reason = "OTHER intent holds state"
         logger.info(f"❓ OTHER — state held at {state_before}")
-        # In active sales states, OTHER intent (unintelligible/unclear) → email ask
+        # In active sales states, track ALL OTHER responses for disconnect count
         if state_before in ("INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"):
-            _other_res = "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
-            history.append({"role": "user", "content": message})
-            history.append({"role": "agent", "content": _other_res})
-            session_store.save(session_id, session)
-            return {"response": _other_res, "tier": 1, "streamed": False}
+            _email_ask_count = session.get("email_ask_count", 0) + 1
+            session["email_ask_count"] = _email_ask_count
+            if _email_ask_count > 2:
+                logger.info(f"📵 Email ask count={_email_ask_count} → disconnecting call")
+                session["finalized"] = True
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": "Have a great day!"})
+                session_store.save(session_id, session)
+                return {"response": "Have a great day!", "tier": 1, "streamed": False, "end_call": True}
+            # Pitch not delivered yet → let Tier 3 deliver it
+            if not session.get("pitch_delivered", False):
+                pass  # fall through to Tier 3 for pitch
+            else:
+                _other_res = "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": _other_res})
+                session_store.save(session_id, session)
+                return {"response": _other_res, "tier": 1, "streamed": False}
     elif is_question:
         current_state_handler = "is_question handler"
         transition_rule_skipped_reason = "QUESTION intent holds state"
@@ -2890,7 +2917,7 @@ INSTRUCTION:
                 return {"response": res, "tier": 1, "streamed": False}
 
             if session["state"] == "MEETING_ASK":
-                _resume_q = "I will arrange our sales to contact you for a meeting and demo arrangements. May I have your email?"
+                _resume_q = "I will arrange our sales to contact you for a meeting and demo arrangements. May I have your email ID?"
             else:
                 _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
                 # Extract only the last sentence ending with "?" not entire message
@@ -2904,7 +2931,7 @@ INSTRUCTION:
                 f"Prospect asked: \"{message}\"\n"
                 f"Answer in 1-2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI.\n"
                 f"If the question is NOT about PPE safety or quality defect detection, reply with exactly: "
-                f"\"I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?\"\n"
+                f"\"I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?\"\n"
                 f"Otherwise end with: \"{_resume_q}\"\n"
                 f"Rules: max 40 words total. No lists. Never invent facts, locations, or statistics."
             )
