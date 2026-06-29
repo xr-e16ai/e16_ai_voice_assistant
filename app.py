@@ -132,13 +132,12 @@ async def call_complete(payload: dict):
         
         service = build("sheets", "v4", credentials=creds)
         
-        person_name = session.get("lead", {}).get("name", "")
-        row_data = [[date_str, time_str, phone_number, person_name, summary, sentiment, status, call_id, lead_details]]
-
+        row_data = [[date_str, time_str, phone_number, summary, sentiment, status, call_id, lead_details]]
+        
         body = {"values": row_data}
         result = service.spreadsheets().values().append(
             spreadsheetId=sheet_id,
-            range="Sheet1!A:I", # Added name column
+            range="Sheet1!A:H", # Adjust if your sheet name is different
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body=body
@@ -437,7 +436,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     welcome_msg = {
         "response_type": "response",
         "response_id": 0,
-        "content": "Good day! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
+        "content": "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to speak?",
         "content_complete": True,
         "end_call": False
     }
@@ -525,7 +524,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
-                    "content": "Good day! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
+                    "content": "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to speak?",
                     "content_complete": True,
                     "end_call": False
                 }

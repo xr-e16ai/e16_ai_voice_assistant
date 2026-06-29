@@ -262,7 +262,7 @@ FAQ_PATTERNS = [
         "patterns": [
             r"^\s*(hi|hello|hey|greetings)\b.*$"
         ],
-        "answer": "Hello! I'm the E16 AI assistant. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Is this a good time to talk?"
+        "answer": "Hello! I'm the E16 AI assistant. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Is this a good time to speak?"
     },
     {
         "patterns": [
@@ -295,7 +295,7 @@ FAQ_PATTERNS = [
             r"is this a (real|human|actual) person",
             r"are you human",
         ],
-        "answer": "I'm an AI sales assistant from E16 AI — not a human, but I can give you all the details you need. We help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
+        "answer": "I'm an AI sales assistant from E16 AI — not a human, but I can give you all the details you need. We help enterprises automate operations and improve safety using AI. Is this a good time to speak?"
     },
     {
         "patterns": [
@@ -323,7 +323,7 @@ FAQ_PATTERNS = [
             r"tamil",
             r"தமிழ்",
         ],
-        "answer": "We are based in Chennai! Our AI (Artificial Intelligence) and ML (Machine Learning) solutions are built for enterprise clients across India. Is this a good time to talk?"
+        "answer": "We are based in Chennai! Our AI (Artificial Intelligence) and ML (Machine Learning) solutions are built for enterprise clients across India. Is this a good time to speak?"
     },
 ]
 
@@ -503,13 +503,15 @@ E16 AI's TWO core products to ALWAYS pitch together:
 1. AI-Powered PPE Safety Compliance & Workplace Hazard Detection System — uses computer vision to detect PPE non-compliance in real-time, preventing workplace accidents and injuries.
 2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — detects defective parts on production lines in real-time, reducing waste and improving product quality.
 
+YOUR RESPONSE MUST FOLLOW THIS EXACT STRUCTURE (4 sentences):
+1. "[Industry] is a great fit for what we do."
+2. "Our AI-Powered PPE Safety Compliance & Workplace Hazard Detection System [one benefit for {industry}]."
+3. "Our AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System [one benefit for {industry}]."
+4. {question_instruction if question_instruction else 'Are there manual processes on your team you would like to automate or improve?'}
+
 RULES:
-- Always pitch BOTH products above in every response. Never pitch just one.
-- Never mention XR, VR, AR, Spatial AI, or Education solutions.
-- If industry is unknown, ask: "Just so I can be relevant — what sector does your organization operate in?"
-- Tailor the pitch to the lead's industry context naturally.
-- When acknowledging their industry, sound natural (e.g. "Automotive is a great fit for what we do.").
-{question_instruction}
+- ALL 4 sentences required. Never skip sentence 2 or 3.
+- Never mention XR, VR, AR, Spatial AI.
 - No invented stats. No lists.
 """
 
@@ -598,7 +600,7 @@ QUALIFICATION SUMMARY: {qual_summary}
 YOUR RESPONSE MUST FOLLOW THIS EXACT THREE-PART STRUCTURE:
 1. SUMMARY (1 sentence): Start with "Based on what you've shared, {qual_summary}."
 2. RELEVANCE (1 sentence): Explain concisely why E16 AI is the right fit for this specific challenge. Use retrieved context.
-3. ASK (1 sentence): ""
+3. ASK (1 sentence): "I will arrange our sales to contact you for a meeting. May I have your email?"
 
 RULES:
 - Exactly 3 sentences. No more, no less.
@@ -1421,7 +1423,7 @@ UNCERTAINTY RULE: If the user said 'maybe', 'not sure', or 'I don't know' — do
 
     # Use higher token limit for non-scheduling states so full pitch can be delivered
     if session.get("state") not in ["MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED"]:
-        max_t = 100
+        max_t = 150  # enough for both products + discovery question
 
     chat_completion = groq_client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
@@ -1493,6 +1495,8 @@ def resolve_affirmative(last_bot: str) -> str:
         # Welcome pitch variants
         "is this a good time to talk",
         "good time to talk",
+        "is this a good time to speak",
+        "good time to speak",
         "automate operations and improve safety",
         "help enterprises automate",
     ]
@@ -2087,7 +2091,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             if state_now == "INTRO":
                 # No prior bot history means welcome TTS hadn't finished yet.
                 # Deliver the pitch + availability question instead of skipping ahead.
-                res = "Good day! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?"
+                res = "Hi! I am AI Sales assistant from E16 AI. Is this a good time to speak?"
             elif state_now == "DISCOVERY":
                 res = "Yes, I'm here! Let's continue — where were we?"
             elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
@@ -2110,11 +2114,11 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         if last_bot_entry:
             sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', last_bot_entry["content"].strip()) if s.strip()]
             last_q = next((s for s in reversed(sentences) if s.endswith('?')), None) \
-                     or "Is this a good time to talk?"
+                     or "Is this a good time to speak?"
             res = f"Yes, hello! {last_q}"
             logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
         else:
-            res = "Good day! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?"
+            res = "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?"
             logger.info("📡 GREETING-in-INTRO handled (no history) | delivering welcome pitch")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
@@ -2145,6 +2149,16 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
 
         _move_forward = _has_affirmative or _intro_q_count >= 1
 
+        # Off-topic questions in INTRO → email ask, never hallucinate
+        _INTRO_OFFTOPIC = {"located", "location", "headquarter", "office", "founded",
+                           "employees", "based", "country", "region", "founder"}
+        if any(w in msg_lower for w in _INTRO_OFFTOPIC):
+            res = "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
+
         if _move_forward:
             transition_state(session, "interest_confirmed")
             lead_industry = session.get("lead", {}).get("industry", "")
@@ -2165,7 +2179,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
                 f"E16 AI's products:\n{_intro_context}\n\n"
                 f"Prospect asked: \"{message}\"\n"
                 f"Answer in 1–2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI. "
-                f"End with: \"Is this a good time to talk?\"\n"
+                f"End with: \"Is this a good time to speak?\"\n"
                 f"Rules: be warm, direct, max 35 words."
             )
         res = _fast_groq_call(_prompt, max_tokens=80)
@@ -2441,8 +2455,7 @@ INSTRUCTION:
     # If user gives email directly in MEETING_ASK (replying to "May I have your email?"),
     # collect it and move to MEETING_SCHEDULING without needing explicit meeting confirmation.
     if session["state"] == "MEETING_ASK" and not is_question:
-        _msg_normalized = msg_lower.replace(" dot ", ".").replace(" at ", "@").replace(" ", "") if " at " in msg_lower else message
-        _email_match = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', _msg_normalized)
+        _email_match = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
         if _email_match:
             session["slots"]["email"] = _email_match.group(0)
             session["slots"]["email_confirmed"] = True
@@ -2457,15 +2470,14 @@ INSTRUCTION:
             logger.info(f"📧 Email in MEETING_ASK → early return | {_email_match.group(0)}")
             return {"response": _confirm, "tier": 1, "streamed": False}
 
-    # Global email capture — fires in ALL states
-    # Normalizes spoken email: "ruhan at gmail dot com" → "ruhan@gmail.com"
+    # Global email capture — fires in ANY state, normalizes spoken email ("at" → "@", "dot" → ".")
     _msg_for_email = message
     if " at " in msg_lower and ("dot" in msg_lower or "@" not in msg_lower):
         _msg_for_email = msg_lower.replace(" dot ", ".").replace(" at ", "@").replace(" ", "")
     if not session["slots"].get("email") and ("@" in message or "@" in _msg_for_email):
-        _email_found = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', _msg_for_email if "@" in _msg_for_email else message)
+        _email_found = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}',
+                                 _msg_for_email if "@" in _msg_for_email else message)
         if _email_found:
-            if True:
                 session["slots"]["email"] = _email_found.group(0)
                 session["slots"]["email_confirmed"] = True
                 session["state"] = "MEETING_SCHEDULING"
@@ -2614,6 +2626,20 @@ INSTRUCTION:
     # INTRO + OTHER: regex missed it — run a quick Groq check for natural rejections
     # ("no way", "not now", "I don't want this", etc.) before falling to Tier 3 clarification.
     if is_other and session.get("state") == "INTRO":
+        # If message contains @, it's an email — capture before refusal check
+        if "@" in message:
+            _em = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
+            if _em:
+                session["slots"]["email"] = _em.group(0)
+                session["state"] = "MEETING_SCHEDULING"
+                session["meeting_confirmed"] = True
+                session["slots"]["meeting_format"] = "Online"
+                _spelled = " - ".join("at" if c == "@" else "dot" if c == "." else c for c in _em.group(0))
+                res = f"Got it. Spelling your email: {_spelled}. Is that correct?"
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": res})
+                session_store.save(session_id, session)
+                return {"response": res, "tier": 1, "streamed": False}
         _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
         _refusal = _fast_groq_call(
             f'Sales bot asked: "{_last_bot[-120:]}"\n'
@@ -2907,7 +2933,7 @@ INSTRUCTION:
             else:
                 # Accept whatever user says — book immediately
                 email = slots.get("email")
-                res = "Perfect! Our team will be in touch with you shortly. Thank you, have a great day!"
+                res = "Perfect! Our team will be in touch shortly to arrange the meeting. Have a great day!"
                 transition_state(session, "meeting_details_collected")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
