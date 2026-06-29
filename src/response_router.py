@@ -2087,7 +2087,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             if state_now == "INTRO":
                 # No prior bot history means welcome TTS hadn't finished yet.
                 # Deliver the pitch + availability question instead of skipping ahead.
-                res = "Hi! I am AI Sales assistant from E16 AI. Is this a good time to talk?"
+                res = "Good day! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?"
             elif state_now == "DISCOVERY":
                 res = "Yes, I'm here! Let's continue — where were we?"
             elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
@@ -2114,7 +2114,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             res = f"Yes, hello! {last_q}"
             logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
         else:
-            res = "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to talk?"
+            res = "Good day! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?"
             logger.info("📡 GREETING-in-INTRO handled (no history) | delivering welcome pitch")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
@@ -2441,7 +2441,8 @@ INSTRUCTION:
     # If user gives email directly in MEETING_ASK (replying to "May I have your email?"),
     # collect it and move to MEETING_SCHEDULING without needing explicit meeting confirmation.
     if session["state"] == "MEETING_ASK" and not is_question:
-        _email_match = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
+        _msg_normalized = msg_lower.replace(" dot ", ".").replace(" at ", "@").replace(" ", "") if " at " in msg_lower else message
+        _email_match = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', _msg_normalized)
         if _email_match:
             session["slots"]["email"] = _email_match.group(0)
             session["slots"]["email_confirmed"] = True
@@ -2456,14 +2457,17 @@ INSTRUCTION:
             logger.info(f"📧 Email in MEETING_ASK → early return | {_email_match.group(0)}")
             return {"response": _confirm, "tier": 1, "streamed": False}
 
-    # Global email capture — fires in ANY state when last bot asked for email and message contains @
-    if not session["slots"].get("email") and not is_question and "@" in message:
-        _last_bot_any = next((h["content"].lower() for h in history if h["role"] == "agent"), "")
-        if any(kw in _last_bot_any for kw in ["email", "e-mail", "may i have your email", "calendar invite"]):
-            _email_found = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
-            if _email_found:
+    # Global email capture — fires in ALL states
+    # Normalizes spoken email: "ruhan at gmail dot com" → "ruhan@gmail.com"
+    _msg_for_email = message
+    if " at " in msg_lower and ("dot" in msg_lower or "@" not in msg_lower):
+        _msg_for_email = msg_lower.replace(" dot ", ".").replace(" at ", "@").replace(" ", "")
+    if not session["slots"].get("email") and ("@" in message or "@" in _msg_for_email):
+        _email_found = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', _msg_for_email if "@" in _msg_for_email else message)
+        if _email_found:
+            if True:
                 session["slots"]["email"] = _email_found.group(0)
-                session["slots"]["email_confirmed"] = False
+                session["slots"]["email_confirmed"] = True
                 session["state"] = "MEETING_SCHEDULING"
                 session["meeting_confirmed"] = True
                 session["slots"]["meeting_format"] = session["slots"].get("meeting_format") or "Online"
@@ -2903,7 +2907,7 @@ INSTRUCTION:
             else:
                 # Accept whatever user says — book immediately
                 email = slots.get("email")
-                res = "Perfect! Our team will be in touch shortly to arrange the meeting. Have a great day!"
+                res = "Perfect! Our team will be in touch with you shortly. Thank you, have a great day!"
                 transition_state(session, "meeting_details_collected")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
