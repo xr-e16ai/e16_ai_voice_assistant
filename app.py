@@ -578,8 +578,8 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 res = get_response(last_user_message, call_id, vector_store)
                 
                 session = session_store.get(call_id)
-                is_closed = session.get("state") == "CLOSED"
-                
+                is_closed = session.get("state") == "CLOSED" or res.get("end_call", False)
+
                 response_msg = {
                     "response_type": "response",
                     "response_id": response_id,
