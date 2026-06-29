@@ -2665,6 +2665,13 @@ INSTRUCTION:
         current_state_handler = "is_other handler"
         transition_rule_skipped_reason = "OTHER intent holds state"
         logger.info(f"❓ OTHER — state held at {state_before}")
+        # In active sales states, OTHER intent (unintelligible/unclear) → email ask
+        if state_before in ("INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"):
+            _other_res = "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": _other_res})
+            session_store.save(session_id, session)
+            return {"response": _other_res, "tier": 1, "streamed": False}
     elif is_question:
         current_state_handler = "is_question handler"
         transition_rule_skipped_reason = "QUESTION intent holds state"
@@ -3018,7 +3025,13 @@ INSTRUCTION:
         if session.get("pending_scheduling") and session["state"] == "DISCOVERY":
             transition_state(session, "meeting_accepted")
             session["pending_scheduling"] = False
-            
+
+        # Pitch counts as Q1 — first INDUSTRY_PITCH response sets count=1
+        if session["state"] == "INDUSTRY_PITCH" and not session.get("pitch_delivered"):
+            session["pitch_delivered"] = True
+            session["user_question_count"] = 1
+            logger.info("📢 Pitch delivered → user_question_count set to 1")
+
         session_store.save(session_id, session)
         return {"response": response, "tier": 3, "streamed": False}
 

@@ -201,12 +201,30 @@ async def seed_batch(file: UploadFile = File(...)):
     return {"status": "ok", "seeded": len(seeded), "leads": seeded}
 
 
+async def _dial_queue(payloads: list, retell_api_key: str):
+    """Background queue: fires one call every 3 minutes."""
+    import httpx
+    import asyncio
+    async with httpx.AsyncClient(timeout=30) as client:
+        for item in payloads:
+            try:
+                resp = await client.post(
+                    "https://api.retellai.com/v2/create-phone-call",
+                    headers={"Authorization": f"Bearer {retell_api_key}"},
+                    json=item["payload"]
+                )
+                logger.info(f"📞 Dialed | phone={item['phone']} | status={resp.status_code}")
+            except Exception as e:
+                logger.error(f"❌ Dial failed | phone={item['phone']} | error={e}")
+            await asyncio.sleep(180)  # 3 min between calls
+
+
 @app.post("/make_calls")
 async def make_calls(file: UploadFile = File(...)):
-    """Upload Excel → Retell API dials each number with lead metadata attached."""
+    """Upload Excel → returns instantly, dials in background every 3 mins."""
     import io
     import pandas as pd
-    import httpx
+    import asyncio
 
     retell_api_key  = os.environ.get("RETELL_API_KEY", "")
     from_number     = os.environ.get("RETELL_FROM_NUMBER", "")
@@ -224,58 +242,43 @@ async def make_calls(file: UploadFile = File(...)):
     except Exception as e:
         return {"status": "error", "message": f"Could not parse file: {e}"}
 
-    import asyncio
-    results = []
-    async with httpx.AsyncClient(timeout=30) as client:
-        for _, row in df.iterrows():
-            phone = str(row.get("phone number", "")).strip()
-            if phone.endswith(".0"):
-                phone = phone[:-2]
-            if phone:
-                if phone.startswith("+91"):
-                    pass  # already correct
-                elif phone.startswith("91") and len(phone) == 12:
-                    phone = "+" + phone  # has country code, missing +
-                elif phone.startswith("+"):
-                    phone = "+91" + phone[1:]  # has + but wrong/missing country code
-                else:
-                    phone = "+91" + phone  # raw 10-digit number
-            if not phone or phone in ("nan", "+nan", "+"):
-                continue
+    payloads = []
+    for _, row in df.iterrows():
+        phone = str(row.get("phone number", "")).strip()
+        if phone.endswith(".0"):
+            phone = phone[:-2]
+        if phone:
+            if phone.startswith("+91"):
+                pass
+            elif phone.startswith("91") and len(phone) == 12:
+                phone = "+" + phone
+            elif phone.startswith("+"):
+                phone = "+91" + phone[1:]
+            else:
+                phone = "+91" + phone
+        if not phone or phone in ("nan", "+nan", "+"):
+            continue
 
-            metadata = {
-                "Person name":  str(row.get("Person name", "")).strip(),
-                "Company Name": str(row.get("Company Name", "")).strip(),
-                "Industry":     str(row.get("Industry", "")).strip(),
-            }
-
-            payload = {
+        metadata = {
+            "Person name":  str(row.get("Person name", "")).strip(),
+            "Company Name": str(row.get("Company Name", "")).strip(),
+            "Industry":     str(row.get("Industry", "")).strip(),
+        }
+        payloads.append({
+            "phone": phone,
+            "payload": {
                 "from_number": from_number,
                 "to_number":   phone,
                 "agent_id":    agent_id,
                 "metadata":    metadata,
                 "retell_llm_dynamic_variables": metadata,
             }
+        })
 
-            try:
-                resp = await client.post(
-                    "https://api.retellai.com/v2/create-phone-call",
-                    headers={"Authorization": f"Bearer {retell_api_key}"},
-                    json=payload
-                )
-                results.append({
-                    "phone":    phone,
-                    "industry": metadata["Industry"],
-                    "status":   resp.status_code,
-                    "call_id":  resp.json().get("call_id", "")
-                })
-                logger.info(f"📞 Call initiated | phone={phone} | industry={metadata['Industry']} | status={resp.status_code}")
-            except Exception as e:
-                results.append({"phone": phone, "status": "error", "error": str(e)})
-
-            await asyncio.sleep(180)  # 3 min between calls — prevents SIP 429 and Groq rate limits
-
-    return {"status": "ok", "calls_initiated": len(results), "results": results}
+    # Return immediately — fire background queue
+    asyncio.create_task(_dial_queue(payloads, retell_api_key))
+    logger.info(f"📋 Queued {len(payloads)} calls — dialing every 3 mins in background")
+    return {"status": "ok", "calls_queued": len(payloads), "estimated_duration_mins": len(payloads) * 3}
 
 
 @app.post("/init_session")
@@ -436,7 +439,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     welcome_msg = {
         "response_type": "response",
         "response_id": 0,
-        "content": "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to speak?",
+        "content": "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
         "content_complete": True,
         "end_call": False
     }
@@ -470,11 +473,11 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                     if _meta:
                         session["lead"]["name"]     = _meta.get("Person name") or _meta.get("name", "")
                         session["lead"]["company"]  = _meta.get("Company Name") or _meta.get("company", "")
-                        session["lead"]["industry"] = _meta.get("Industry") or _meta.get("industry", "") or "Automotive"
+                        session["lead"]["industry"] = _meta.get("Industry") or _meta.get("industry", "") or "Engineering"
                         logger.info(f"📋 Lead loaded via Retell API | industry={session['lead']['industry']} | phone={_phone}")
                     else:
-                        logger.info(f"⚠️ No metadata in Retell call — defaulting industry to Automotive | call_id={call_id}")
-                        session["lead"]["industry"] = "Automotive"
+                        logger.info(f"⚠️ No metadata in Retell call — defaulting industry to Engineering | call_id={call_id}")
+                        session["lead"]["industry"] = "Engineering"
     except Exception as _e:
         logger.error(f"❌ Retell API call fetch failed: {_e}")
 
@@ -524,7 +527,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
-                    "content": "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to speak?",
+                    "content": "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
                     "content_complete": True,
                     "end_call": False
                 }
