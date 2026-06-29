@@ -2587,10 +2587,13 @@ INSTRUCTION:
             transition_state(session, "rejection")
             session["finalized"] = True
             res = "I'm sorry to bother you. Have a great day!"
-            history.append({"role": "user", "content": message})
-            history.append({"role": "agent", "content": res})
-            session_store.save(session_id, session)
-            return {"response": res, "tier": 1, "streamed": False}
+        else:
+            logger.info("🔄 INTRO OTHER — unclear → email ask")
+            res = "I'm sorry — I'm just an AI assistant. Could I get your email address so our team can reach out to you directly?"
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 1, "streamed": False}
 
     if is_other:
         current_state_handler = "is_other handler"
@@ -2783,14 +2786,17 @@ INSTRUCTION:
         # Does NOT use state system prompt — avoids conflict where state overrides answer.
         if is_question and session["state"] in ("DISCOVERY", "INDUSTRY_PITCH", "MEETING_ASK"):
             lead_industry = session.get("lead", {}).get("industry", "your sector")
-            # Use hardcoded PPE context — never RAG, to prevent XR contamination
-            _qcontext = (
-                "E16 AI builds two core AI products:\n"
-                "1. AI-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System — "
-                "uses computer vision to detect PPE non-compliance in real-time, preventing workplace accidents.\n"
-                "2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — "
-                "detects defective parts on production lines in real-time, reducing waste and improving product quality."
-            )
+            # Pick ONE product context based on question keywords — prevents Groq listing both and truncating
+            if any(w in msg_lower for w in {"quality", "defect", "parts", "production", "waste", "inspection", "anomaly"}):
+                _qcontext = (
+                    "E16 AI's AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System "
+                    "detects defective parts on production lines in real-time, reducing waste and improving product quality."
+                )
+            else:
+                _qcontext = (
+                    "E16 AI's AI-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System "
+                    "uses computer vision to detect PPE non-compliance in real-time, preventing workplace accidents and injuries."
+                )
             # Keyword check for off-topic and metric questions → disclosure immediately, no Groq.
             _DISCLOSURE_WORDS = {
                 # Company info
