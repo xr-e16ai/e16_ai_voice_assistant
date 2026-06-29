@@ -440,7 +440,7 @@ RULES:
         company = lead.get("company", "your company")
         return base_rules + f"""
 STATE: INTRO.
-GOAL: Warm greeting. Introduce yourself as AI Sales assistant from E16 AI. Mention that E16 AI builds AI and ML solutions that help enterprises automate workflows and improve operations. End with exactly ONE question: ask if they would like to learn more about what we do.
+GOAL: Warm greeting. Introduce yourself as AI Sales assistant from E16 AI. Mention that E16 AI builds AI and ML solutions solutions. End with exactly ONE question: ask if they would like to learn more about what we do.
 RULES: Max 2 sentences. Do NOT pitch any specific product or project yet. Do NOT ask for their industry yet.
 """
 
@@ -499,19 +499,18 @@ STATE: INDUSTRY_PITCH.
 GOAL: Deliver a concise, industry-relevant value proposition based on E16 AI's actual solutions.
 {f'LEAD INDUSTRY: {industry}' if industry else 'LEAD INDUSTRY: Unknown — first ask what sector they operate in before pitching anything specific.'}
 
-INDUSTRY MAPPING (Select ONE relevant solution below to pitch):
-- Manufacturing: Quality Anomaly Detection OR PPE Compliance Monitoring
-- Education: XR Learning Simulations OR Virtual Labs OR Immersive Training OR AI-Assisted Content Creation
-- Healthcare: Medical Training Simulations OR Compliance Training
+E16 AI's TWO core products to ALWAYS pitch together:
+1. AI-Powered PPE Safety Compliance & Workplace Hazard Detection System — uses computer vision to detect PPE non-compliance in real-time, preventing workplace accidents and injuries.
+2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — detects defective parts on production lines in real-time, reducing waste and improving product quality.
 
 RULES:
+- Always pitch BOTH products above in every response. Never pitch just one.
+- Never mention XR, VR, AR, Spatial AI, or Education solutions.
 - If industry is unknown, ask: "Just so I can be relevant — what sector does your organization operate in?"
-- If industry is known, select ONE specific E16 AI solution from the INDUSTRY MAPPING above that is most relevant.
-- Generate the pitch around that specific solution and state its qualitative business outcome.
-- CRITICAL: Do not use generic phrases like "improve efficiency", "reduce manual effort", or "streamline workflows" unless tied directly to the specific solution chosen.
-- When acknowledging their industry, sound natural (e.g. "Got it — [industry] is a great fit for what we do.") instead of robotic ("Now that we've established you're in the education sector...").
+- Tailor the pitch to the lead's industry context naturally.
+- When acknowledging their industry, sound natural (e.g. "Automotive is a great fit for what we do.").
 {question_instruction}
-- Max 3 sentences. No lists. No invented stats.
+- No invented stats. No lists.
 """
 
     # ── DISCOVERY ─────────────────────────────────────────────────────────────
@@ -2088,7 +2087,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             if state_now == "INTRO":
                 # No prior bot history means welcome TTS hadn't finished yet.
                 # Deliver the pitch + availability question instead of skipping ahead.
-                res = "Hi! This is AI Sales assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
+                res = "Hi! I am AI Sales assistant from E16 AI. Is this a good time to talk?"
             elif state_now == "DISCOVERY":
                 res = "Yes, I'm here! Let's continue — where were we?"
             elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
@@ -2115,7 +2114,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             res = f"Yes, hello! {last_q}"
             logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
         else:
-            res = "Hi! This is AI Sales Assistant from E16 AI — we help enterprises automate operations and improve safety using AI. Is this a good time to talk?"
+            res = "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to talk?"
             logger.info("📡 GREETING-in-INTRO handled (no history) | delivering welcome pitch")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
@@ -2439,6 +2438,43 @@ INSTRUCTION:
     # 2. DETERMINISTIC SLOT EXTRACTION (Only during scheduling)
     # Skip when the user is asking a question — e.g. "Why online meeting?" contains
     # the word "online" and would incorrectly set meeting_format=Online.
+    # If user gives email directly in MEETING_ASK (replying to "May I have your email?"),
+    # collect it and move to MEETING_SCHEDULING without needing explicit meeting confirmation.
+    if session["state"] == "MEETING_ASK" and not is_question:
+        _email_match = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
+        if _email_match:
+            session["slots"]["email"] = _email_match.group(0)
+            session["slots"]["email_confirmed"] = True
+            session["slots"]["meeting_format"] = "Online"
+            session["meeting_confirmed"] = True
+            session["state"] = "MEETING_SCHEDULING"
+            _spelled = " - ".join("at" if c == "@" else "dot" if c == "." else c for c in _email_match.group(0))
+            _confirm = f"Got it. Spelling your email: {_spelled}."
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": _confirm})
+            session_store.save(session_id, session)
+            logger.info(f"📧 Email in MEETING_ASK → early return | {_email_match.group(0)}")
+            return {"response": _confirm, "tier": 1, "streamed": False}
+
+    # Global email capture — fires in ANY state when last bot asked for email and message contains @
+    if not session["slots"].get("email") and not is_question and "@" in message:
+        _last_bot_any = next((h["content"].lower() for h in history if h["role"] == "agent"), "")
+        if any(kw in _last_bot_any for kw in ["email", "e-mail", "may i have your email", "calendar invite"]):
+            _email_found = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
+            if _email_found:
+                session["slots"]["email"] = _email_found.group(0)
+                session["slots"]["email_confirmed"] = False
+                session["state"] = "MEETING_SCHEDULING"
+                session["meeting_confirmed"] = True
+                session["slots"]["meeting_format"] = session["slots"].get("meeting_format") or "Online"
+                _spelled_g = " - ".join("at" if c == "@" else "dot" if c == "." else c for c in _email_found.group(0))
+                _confirm_res = f"Got it. Spelling your email: {_spelled_g}. Is that correct?"
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": _confirm_res})
+                session_store.save(session_id, session)
+                logger.info(f"📧 Global email capture → early return | email={_email_found.group(0)!r}")
+                return {"response": _confirm_res, "tier": 1, "streamed": False}
+
     if (session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or session.get("pending_scheduling")) \
             and not is_question:
         logger.info("🎯 Running deterministic slot extraction")
@@ -2455,9 +2491,9 @@ INSTRUCTION:
             if any(kw in last_bot for kw in ["email", "e-mail", "mail", "invite", "calendar"]):
                 cleaned = message.strip().strip(".,!?")
                 _not_email = {"yes", "yeah", "yep", "no", "nope", "okay", "ok", "sure", "hmm", "uh"}
-                if cleaned and len(cleaned.split()) <= 6 and cleaned.lower() not in _not_email and "." in cleaned:
+                if cleaned and cleaned.lower() not in _not_email and ("@" in cleaned or " at " in cleaned or "at gmail" in cleaned or "at yahoo" in cleaned):
                     session["slots"]["email"] = cleaned
-                    logger.info(f"📧 Email accepted as-is (regex miss): {cleaned}")
+                    logger.info(f"📧 Email accepted as-is (voice): {cleaned}")
 
         session_store.save(session_id, session)
 
@@ -2752,7 +2788,8 @@ INSTRUCTION:
         if is_question and session["state"] == "MEETING_SCHEDULING":
             slots = session["slots"]
             if not slots.get("meeting_format"):
-                resume_q = "Would an online meeting work for you, or do you have a preferred city?"
+                slots["meeting_format"] = "Online"
+                resume_q = "What's your email address so we can send the calendar invite?"
             elif not slots.get("email"):
                 resume_q = "What email should we send the calendar invite to?"
             elif not slots.get("contact_name"):
@@ -2846,22 +2883,27 @@ INSTRUCTION:
 
         if session["state"] == "MEETING_SCHEDULING" and not is_question and not is_discussion:
             slots = session["slots"]
-            # Opportunistically extract name when we're waiting for it
             if slots.get("email") and not slots.get("contact_name"):
                 extracted_name = extract_contact_name(message)
                 if extracted_name:
                     slots["contact_name"] = extracted_name
             if not slots.get("meeting_format"):
-                res = "Would an online meeting work for you, or would you prefer to meet in person?"
-            elif not slots.get("email"):
+                slots["meeting_format"] = "Online"
+            if not slots.get("email"):
                 res = "What's your email address so we can send the calendar invite?"
-            elif not slots.get("contact_name"):
-                res = "Thank you. Just so we get the invite details correct, could you please spell your full name?"
+            elif not slots.get("email_confirmed"):
+                # Spell email letter by letter for confirmation
+                _email_val = slots["email"]
+                _spelled = " - ".join(
+                    "at" if c == "@" else "dot" if c == "." else c
+                    for c in _email_val
+                )
+                slots["email_confirmed"] = True
+                res = f"Got it. Spelling your email: {_spelled}. Is that correct?"
             else:
-                fmt = slots.get("meeting_format", "Online")
+                # Accept whatever user says — book immediately
                 email = slots.get("email")
-                name = slots.get("contact_name")
-                res = f"Perfect! We'll send a {fmt.lower()} meeting invite to {email} for {name}. Our team will confirm the time. Have a great day!"
+                res = "Perfect! Our team will be in touch shortly to arrange the meeting. Have a great day!"
                 transition_state(session, "meeting_details_collected")
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})

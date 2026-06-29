@@ -231,8 +231,15 @@ async def make_calls(file: UploadFile = File(...)):
             phone = str(row.get("phone number", "")).strip()
             if phone.endswith(".0"):
                 phone = phone[:-2]
-            if phone and not phone.startswith("+"):
-                phone = "+" + phone
+            if phone:
+                if phone.startswith("+91"):
+                    pass  # already correct
+                elif phone.startswith("91") and len(phone) == 12:
+                    phone = "+" + phone  # has country code, missing +
+                elif phone.startswith("+"):
+                    phone = "+91" + phone[1:]  # has + but wrong/missing country code
+                else:
+                    phone = "+91" + phone  # raw 10-digit number
             if not phone or phone in ("nan", "+nan", "+"):
                 continue
 
