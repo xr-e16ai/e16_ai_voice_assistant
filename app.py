@@ -639,6 +639,22 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 await websocket.send_text(json.dumps(response_msg))
                 logger.info(f"📤 Tier {res['tier']} response sent (via update_only in INTRO)")
 
+            elif interaction_type == "reminder_required":
+                session = session_store.get(call_id)
+                silence_count = session.get("silence_count", 0) + 1
+                session["silence_count"] = silence_count
+                session_store.save(call_id, session)
+                if silence_count >= 2:
+                    logger.info(f"🔇 Silence count={silence_count} → disconnecting call")
+                    silence_msg = {"response_type": "response", "response_id": 0,
+                                   "content": "Have a great day!", "content_complete": True, "end_call": True}
+                else:
+                    logger.info(f"🔇 Silence count={silence_count} → email ask")
+                    silence_msg = {"response_type": "response", "response_id": 0,
+                                   "content": "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?",
+                                   "content_complete": True, "end_call": False}
+                await websocket.send_text(json.dumps(silence_msg))
+
             elif interaction_type == "ping":
                 await websocket.send_text(json.dumps({"response_type": "pong"}))
 
