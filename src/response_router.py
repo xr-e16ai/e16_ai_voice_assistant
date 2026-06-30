@@ -2974,12 +2974,11 @@ INSTRUCTION:
                 f"Answer in 1-2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI.\n"
                 f"If the question is NOT about PPE safety or quality defect detection, reply with exactly: "
                 f"\"I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?\"\n"
-                f"Otherwise end with: \"{_resume_q}\"\n"
-                f"Rules: max 40 words total. No lists. Never invent facts, locations, or statistics."
+                f"Rules: max 30 words total. No lists. Never invent facts, locations, or statistics. Do NOT ask for email."
             )
             res = _fast_groq_call(_qprompt, max_tokens=80)
-            # Guarantee _resume_q always appears — Groq sometimes drops it due to token limits
-            if _resume_q not in res and "email" not in res.lower():
+            # Always append email ask — Groq answer is question only, code owns the email ask
+            if "email" not in res.lower():
                 res = res.rstrip().rstrip("(").rstrip() + "\n\n" + _resume_q
             logger.info(f"❓ Universal question interrupt | state={session['state']} | resume={_resume_q!r}")
             history.append({"role": "user", "content": message})
