@@ -2077,32 +2077,73 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     # CHECK_PRESENCE — user checking if the bot is still on the line.
     # Resume the last unanswered question without changing state.
     if global_intent == "CHECK_PRESENCE":
-        last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
-        if last_bot_entry:
-            last_content = last_bot_entry["content"].strip()
-            sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', last_content) if s.strip()]
-            # Prefer the last question sentence — avoids echoing a pitch statement or opener
-            # that happened to be the final sentence of a previous LLM response.
-            last_q = next((s for s in reversed(sentences) if s.endswith('?')), None) \
-                     or (sentences[-1] if sentences else last_content)
-            res = f"Yes, I'm here! {last_q}"
-        else:
-            state_now = session.get("state", "INTRO")
-            if state_now == "INTRO":
-                # No prior bot history means welcome TTS hadn't finished yet.
-                # Deliver the pitch + availability question instead of skipping ahead.
-                res = "Hi! I am AI Sales assistant from E16 AI. Is this a good time to speak?"
-            elif state_now == "DISCOVERY":
-                res = "Yes, I'm here! Let's continue — where were we?"
-            elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
-                res = "Yes, still here! Should we go ahead and get that meeting booked?"
+        # CHECK_PRESENCE in INTRO → Groq decides: declining → reject, else → pitch
+        if session.get("state") == "INTRO" and not session.get("intro_other_fired"):
+            _last_bot_cp = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
+            _refusal_cp = _fast_groq_call(
+                f'Sales bot asked: "{_last_bot_cp[-120:]}"\n'
+                f'Prospect replied: "{message}"\n'
+                f'Is the prospect declining or not interested in continuing? Reply YES or NO only.',
+                max_tokens=5
+            ).strip().upper()
+            logger.info(f"🔍 CHECK_PRESENCE INTRO refusal check | groq={_refusal_cp!r}")
+            if _refusal_cp.startswith("Y"):
+                transition_state(session, "rejection")
+                session["finalized"] = True
+                res = "I'm sorry to bother you. Have a great day!"
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": res})
+                session_store.save(session_id, session)
+                return {"response": res, "tier": 1, "streamed": False}
             else:
-                res = "Yes, I'm here! Could you tell me a bit about your industry?"
-        logger.info(f"📡 CHECK_PRESENCE handled | STATE={session['state']}")
-        history.append({"role": "user", "content": message})
-        history.append({"role": "agent", "content": res})
-        session_store.save(session_id, session)
-        return {"response": res, "tier": 1, "streamed": False}
+                # Not declining → deliver pitch directly
+                session["intro_other_fired"] = True
+                transition_state(session, "interest_confirmed")
+                lead_industry = session.get("lead", {}).get("industry", "")
+                if lead_industry:
+                    transition_state(session, "industry_provided")
+                session["pitch_delivered"] = True
+                session["user_question_count"] = 1
+                logger.info("📡 CHECK_PRESENCE + Groq NO → delivering pitch")
+                _pitch_context = ""
+                try:
+                    _pitch_docs = vector_store.similarity_search(
+                        f"{lead_industry} PPE safety compliance anomaly detection", k=2)
+                    _pitch_context = "\n".join(d.page_content[:400] for d in _pitch_docs)
+                except Exception:
+                    pass
+                _pitch_res = get_groq_response_with_state(
+                    "yes", _pitch_context, session,
+                    is_question=False, is_discussion=False, is_other=False
+                )
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": _pitch_res})
+                session_store.save(session_id, session)
+                return {"response": _pitch_res, "tier": 3, "streamed": False}
+        if True:
+            last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
+            if last_bot_entry:
+                last_content = last_bot_entry["content"].strip()
+                sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+', last_content) if s.strip()]
+                last_q = next((s for s in reversed(sentences) if s.endswith('?')), None) \
+                         or (sentences[-1] if sentences else last_content)
+                res = f"Yes, I'm here! {last_q}"
+            else:
+                state_now = session.get("state", "INTRO")
+                if state_now == "INTRO":
+                    res = "Hi! I am AI Sales assistant from E16 AI. Is this a good time to speak?"
+                elif state_now == "DISCOVERY":
+                    res = "Yes, I'm here! Let's continue — where were we?"
+                elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
+                    res = "Yes, still here! Should we go ahead and get that meeting booked?"
+                else:
+                    res = "Yes, I'm here! Could you tell me a bit about your industry?"
+            logger.info(f"📡 CHECK_PRESENCE handled | STATE={session['state']}")
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": res})
+            session_store.save(session_id, session)
+            return {"response": res, "tier": 1, "streamed": False}
+        # _deliver_check_presence=False → fall through to Tier 3 for pitch
 
     # GREETING in INTRO state.
     # Two sub-cases:
@@ -2256,6 +2297,27 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         session["detail_depth"] = 0
 
     initial_state = session["state"]
+
+    # Global email capture — fires before Q count so email is never missed regardless of intent
+    _msg_for_email = message
+    if " at " in msg_lower and ("dot" in msg_lower or "@" not in msg_lower):
+        _msg_for_email = msg_lower.replace(" dot ", ".").replace(" at ", "@").replace(" ", "")
+    if not session["slots"].get("email") and ("@" in message or "@" in _msg_for_email):
+        _email_found = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}',
+                                 _msg_for_email if "@" in _msg_for_email else message)
+        if _email_found:
+            session["slots"]["email"] = _email_found.group(0)
+            session["slots"]["email_confirmed"] = True
+            session["state"] = "MEETING_SCHEDULING"
+            session["meeting_confirmed"] = True
+            session["slots"]["meeting_format"] = session["slots"].get("meeting_format") or "Online"
+            _spelled_g = " - ".join("at" if c == "@" else "dot" if c == "." else c for c in _email_found.group(0))
+            _confirm_res = f"Got it. Spelling your email: {_spelled_g}. Is that correct?"
+            history.append({"role": "user", "content": message})
+            history.append({"role": "agent", "content": _confirm_res})
+            session_store.save(session_id, session)
+            logger.info(f"📧 Global email capture (early) → email={_email_found.group(0)!r}")
+            return {"response": _confirm_res, "tier": 1, "streamed": False}
 
     # Track user question count (post-INTRO only)
     # Count=1 → answer + push to MEETING_ASK (demo ask)
@@ -2474,26 +2536,6 @@ INSTRUCTION:
             logger.info(f"📧 Email in MEETING_ASK → early return | {_email_match.group(0)}")
             return {"response": _confirm, "tier": 1, "streamed": False}
 
-    # Global email capture — fires in ANY state, normalizes spoken email ("at" → "@", "dot" → ".")
-    _msg_for_email = message
-    if " at " in msg_lower and ("dot" in msg_lower or "@" not in msg_lower):
-        _msg_for_email = msg_lower.replace(" dot ", ".").replace(" at ", "@").replace(" ", "")
-    if not session["slots"].get("email") and ("@" in message or "@" in _msg_for_email):
-        _email_found = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}',
-                                 _msg_for_email if "@" in _msg_for_email else message)
-        if _email_found:
-                session["slots"]["email"] = _email_found.group(0)
-                session["slots"]["email_confirmed"] = True
-                session["state"] = "MEETING_SCHEDULING"
-                session["meeting_confirmed"] = True
-                session["slots"]["meeting_format"] = session["slots"].get("meeting_format") or "Online"
-                _spelled_g = " - ".join("at" if c == "@" else "dot" if c == "." else c for c in _email_found.group(0))
-                _confirm_res = f"Got it. Spelling your email: {_spelled_g}. Is that correct?"
-                history.append({"role": "user", "content": message})
-                history.append({"role": "agent", "content": _confirm_res})
-                session_store.save(session_id, session)
-                logger.info(f"📧 Global email capture → early return | email={_email_found.group(0)!r}")
-                return {"response": _confirm_res, "tier": 1, "streamed": False}
 
     if (session["state"] in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or session.get("pending_scheduling")) \
             and not is_question:
@@ -2683,7 +2725,7 @@ INSTRUCTION:
         if state_before in ("INDUSTRY_PITCH", "DISCOVERY", "MEETING_ASK"):
             _email_ask_count = session.get("email_ask_count", 0) + 1
             session["email_ask_count"] = _email_ask_count
-            if _email_ask_count > 2:
+            if _email_ask_count > 1:
                 logger.info(f"📵 Email ask count={_email_ask_count} → disconnecting call")
                 session["finalized"] = True
                 history.append({"role": "user", "content": message})
@@ -2937,7 +2979,7 @@ INSTRUCTION:
             )
             res = _fast_groq_call(_qprompt, max_tokens=80)
             # Guarantee _resume_q always appears — Groq sometimes drops it due to token limits
-            if _resume_q not in res:
+            if _resume_q not in res and "email" not in res.lower():
                 res = res.rstrip().rstrip("(").rstrip() + "\n\n" + _resume_q
             logger.info(f"❓ Universal question interrupt | state={session['state']} | resume={_resume_q!r}")
             history.append({"role": "user", "content": message})
