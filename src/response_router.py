@@ -362,7 +362,7 @@ INSTRUCTION:
 - If in MEETING_ASK: "Just to clarify, would you be open to a short discussion?"
 - If in MEETING_SCHEDULING: "Would an online meeting work for you, or would you prefer to meet in person?"
 - If in EMAIL_COLLECTION: "Could you share the best email address for the invite?"
-- If in INTRO: "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
+- If in INTRO: "I'm sorry — I'm just an AI assistant from E16 AI, a company located in Chennai. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
 4. Limit your response to 1-2 short sentences.
 5. Do NOT advance the conversation, request an email, or pitch a new capability.
 """
@@ -1629,6 +1629,7 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
         r"\bnot relevant\b",
         r"\bdon.?t contact us\b",
         r"\bplease stop\b",
+        r"\bbusy\b",
     ]
     for pattern in rejection_patterns:
         if re.search(pattern, msg_lower):
@@ -1654,10 +1655,10 @@ def get_global_intent(message: str, history: List[Dict[str, str]], state: str) -
         ]
         if any(sig in last_bot for sig in _MEETING_Q):
             return "MEETING_DECLINED"
-        elif any(sig in last_bot for sig in _DISCOVERY_Q) or state == "DISCOVERY":
+        elif (any(sig in last_bot for sig in _DISCOVERY_Q) or state == "DISCOVERY") and state != "INTRO":
             return "DISCOVERY_RESPONSE"
         else:
-            return "REJECTION"  # No discovery/meeting context — treat as opt-out
+            return "REJECTION"  # INTRO or no discovery/meeting context — treat as opt-out
 
     # 2. MEETING_REQUEST
     meeting_request_patterns = [
@@ -2074,52 +2075,60 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         session_store.save(session_id, session)
         return {"response": res, "tier": 1, "streamed": False}
 
-    # CHECK_PRESENCE — user checking if the bot is still on the line.
+    # Consolidated INTRO gate — handles CHECK_PRESENCE and OTHER before individual handlers.
+    # Single Groq refusal check: YES → reject, NO → pitch.
+    if session.get("state") == "INTRO" and not session.get("intro_other_fired") and global_intent in ("CHECK_PRESENCE", "OTHER", "AFFIRMATIVE"):
+        if global_intent == "AFFIRMATIVE":
+            _refusal_ig = "NO"
+            logger.info(f"🔍 INTRO gate | AFFIRMATIVE → NO (no Groq needed)")
+        else:
+            _DECLINE_SIGNALS = {"busy", "not", "don't", "dont", "wrong", "stop", "can't", "cant", "bad time", "right now", "later"}
+            _has_decline_signal = any(w in msg_lower.split() for w in _DECLINE_SIGNALS)
+            if not _has_decline_signal:
+                _refusal_ig = "NO"
+                logger.info(f"🔍 INTRO gate | no decline signals in {message!r} → NO (skip Groq)")
+            else:
+                _last_bot_ig = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
+                _refusal_ig = _fast_groq_call(
+                    f'Sales bot asked: "{_last_bot_ig[-120:]}"\n'
+                    f'Prospect replied: "{message}"\n'
+                    f'Is the prospect declining or not interested in continuing? Reply YES or NO only.\n'
+                    f'YES = clear refusal: "no", "not now", "busy", "not the right person", "not interested", "don\'t want this", or similar.\n'
+                    f'NO = unintelligible audio, random characters, unclear, or ambiguous — assume they want to continue.',
+                    max_tokens=5
+                ).strip().upper()
+                logger.info(f"🔍 INTRO gate | intent={global_intent} msg={message!r} | groq={_refusal_ig!r}")
+        if _refusal_ig.startswith("Y"):
+            transition_state(session, "rejection")
+            session["finalized"] = True
+            res = "I'm sorry to bother you. Have a great day!"
+        else:
+            session["intro_other_fired"] = True
+            transition_state(session, "interest_confirmed")
+            lead_industry = session.get("lead", {}).get("industry", "")
+            if lead_industry:
+                transition_state(session, "industry_provided")
+            session["pitch_delivered"] = True
+            session["user_question_count"] = 1
+            _pitch_context = ""
+            try:
+                _pitch_docs = vector_store.similarity_search(
+                    f"{lead_industry} PPE safety compliance anomaly detection", k=2)
+                _pitch_context = "\n".join(d.page_content[:400] for d in _pitch_docs)
+            except Exception:
+                pass
+            res = get_groq_response_with_state(
+                "yes", _pitch_context, session,
+                is_question=False, is_discussion=False, is_other=False
+            )
+        history.append({"role": "user", "content": message})
+        history.append({"role": "agent", "content": res})
+        session_store.save(session_id, session)
+        return {"response": res, "tier": 1, "streamed": False}
+
+    # CHECK_PRESENCE — user checking if the bot is still on the line (non-INTRO states).
     # Resume the last unanswered question without changing state.
     if global_intent == "CHECK_PRESENCE":
-        # CHECK_PRESENCE in INTRO → Groq decides: declining → reject, else → pitch
-        if session.get("state") == "INTRO" and not session.get("intro_other_fired"):
-            _last_bot_cp = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
-            _refusal_cp = _fast_groq_call(
-                f'Sales bot asked: "{_last_bot_cp[-120:]}"\n'
-                f'Prospect replied: "{message}"\n'
-                f'Is the prospect declining or not interested in continuing? Reply YES or NO only.',
-                max_tokens=5
-            ).strip().upper()
-            logger.info(f"🔍 CHECK_PRESENCE INTRO refusal check | groq={_refusal_cp!r}")
-            if _refusal_cp.startswith("Y"):
-                transition_state(session, "rejection")
-                session["finalized"] = True
-                res = "I'm sorry to bother you. Have a great day!"
-                history.append({"role": "user", "content": message})
-                history.append({"role": "agent", "content": res})
-                session_store.save(session_id, session)
-                return {"response": res, "tier": 1, "streamed": False}
-            else:
-                # Not declining → deliver pitch directly
-                session["intro_other_fired"] = True
-                transition_state(session, "interest_confirmed")
-                lead_industry = session.get("lead", {}).get("industry", "")
-                if lead_industry:
-                    transition_state(session, "industry_provided")
-                session["pitch_delivered"] = True
-                session["user_question_count"] = 1
-                logger.info("📡 CHECK_PRESENCE + Groq NO → delivering pitch")
-                _pitch_context = ""
-                try:
-                    _pitch_docs = vector_store.similarity_search(
-                        f"{lead_industry} PPE safety compliance anomaly detection", k=2)
-                    _pitch_context = "\n".join(d.page_content[:400] for d in _pitch_docs)
-                except Exception:
-                    pass
-                _pitch_res = get_groq_response_with_state(
-                    "yes", _pitch_context, session,
-                    is_question=False, is_discussion=False, is_other=False
-                )
-                history.append({"role": "user", "content": message})
-                history.append({"role": "agent", "content": _pitch_res})
-                session_store.save(session_id, session)
-                return {"response": _pitch_res, "tier": 3, "streamed": False}
         if True:
             last_bot_entry = next((h for h in reversed(history) if h["role"] == "agent"), None)
             if last_bot_entry:
@@ -2194,7 +2203,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         _INTRO_OFFTOPIC = {"located", "location", "headquarter", "office", "founded",
                            "employees", "based", "country", "region", "founder"}
         if any(w in msg_lower for w in _INTRO_OFFTOPIC):
-            res = "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
+            res = "I'm sorry — I'm just an AI assistant from E16 AI, a company located in Chennai. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
             history.append({"role": "user", "content": message})
             history.append({"role": "agent", "content": res})
             session_store.save(session_id, session)
@@ -2323,7 +2332,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
     # Count=1 → answer + push to MEETING_ASK (demo ask)
     # Count=2 → AI disclosure + ask for email
     _DISCLOSURE_MSG = (
-        "I'm sorry — I'm just an AI assistant."
+        "I'm sorry — I'm just an AI assistant from E16 AI, a company located in Chennai. "
         "Could I get your email address so our team can reach out to you directly?"
     )
     if global_intent in ("QUESTION", "REQUEST_MORE_INFO"):
@@ -2472,7 +2481,7 @@ INSTRUCTION:
     # instead of FAQ so the count fires consistently regardless of Groq classifier output.
     if session["state"] == "MEETING_ASK" and session.get("user_question_count", 0) >= 3:
         _DISCLOSURE_EARLY = (
-            "I'm sorry — I'm just an AI assistant and can only cover so much about our "
+            "I'm sorry — I'm just an AI assistant from E16 AI, a company located in Chennai, and can only cover so much about our "
             "AI (Artificial Intelligence)-Powered PPE (Personal Protective Equipment) Safety Compliance & Workplace Hazard Detection System and our "
             "AI (Artificial Intelligence)-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System. "
             "Could I get your email address so our team can reach out to you directly?"
@@ -2669,54 +2678,6 @@ INSTRUCTION:
     transition_rule_matched = "None"
     transition_rule_skipped_reason = "None"
 
-    # INTRO + OTHER: regex missed it — run a quick Groq check for natural rejections
-    # ("no way", "not now", "I don't want this", etc.) before falling to Tier 3 clarification.
-    if is_other and session.get("state") == "INTRO":
-        # If message contains @, it's an email — capture before refusal check
-        if "@" in message:
-            _em = re.search(r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', message)
-            if _em:
-                session["slots"]["email"] = _em.group(0)
-                session["state"] = "MEETING_SCHEDULING"
-                session["meeting_confirmed"] = True
-                session["slots"]["meeting_format"] = "Online"
-                _spelled = " - ".join("at" if c == "@" else "dot" if c == "." else c for c in _em.group(0))
-                res = f"Got it. Spelling your email: {_spelled}. Is that correct?"
-                history.append({"role": "user", "content": message})
-                history.append({"role": "agent", "content": res})
-                session_store.save(session_id, session)
-                return {"response": res, "tier": 1, "streamed": False}
-        # First unintelligible in INTRO → treat as presence, deliver pitch (before refusal check)
-        if not session.get("intro_other_fired"):
-            session["intro_other_fired"] = True
-            transition_state(session, "interest_confirmed")
-            lead_industry = session.get("lead", {}).get("industry", "")
-            if lead_industry:
-                transition_state(session, "industry_provided")
-            session_store.save(session_id, session)
-            logger.info("🔄 INTRO OTHER (first) — treating as presence → pitch")
-            return _get_response_inner(message, session_id, vector_store)
-        _last_bot = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
-        _refusal = _fast_groq_call(
-            f'Sales bot asked: "{_last_bot[-120:]}"\n'
-            f'Prospect replied: "{message}"\n'
-            f'Is the prospect declining or not interested in continuing? Reply YES or NO only.',
-            max_tokens=5
-        ).strip().upper()
-        logger.info(f"🔍 INTRO refusal check | msg={message!r} | groq={_refusal!r}")
-        if _refusal.startswith("Y"):
-            logger.info("🚫 INTRO OTHER — Groq detected refusal → treating as REJECTION")
-            transition_state(session, "rejection")
-            session["finalized"] = True
-            res = "I'm sorry to bother you. Have a great day!"
-        else:
-            logger.info("🔄 INTRO OTHER — unclear → email ask")
-            res = "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
-        history.append({"role": "user", "content": message})
-        history.append({"role": "agent", "content": res})
-        session_store.save(session_id, session)
-        return {"response": res, "tier": 1, "streamed": False}
-
     if is_other:
         current_state_handler = "is_other handler"
         transition_rule_skipped_reason = "OTHER intent holds state"
@@ -2736,7 +2697,7 @@ INSTRUCTION:
             if not session.get("pitch_delivered", False):
                 pass  # fall through to Tier 3 for pitch
             else:
-                _other_res = "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
+                _other_res = "I'm sorry — I'm just an AI assistant from E16 AI, a company located in Chennai. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
                 history.append({"role": "user", "content": message})
                 history.append({"role": "agent", "content": _other_res})
                 session_store.save(session_id, session)
@@ -2973,7 +2934,7 @@ INSTRUCTION:
                 f"Prospect asked: \"{message}\"\n"
                 f"Answer in 1-2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI.\n"
                 f"If the question is NOT about PPE safety or quality defect detection, reply with exactly: "
-                f"\"I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?\"\n"
+                f"\"I'm sorry — I'm just an AI assistant from E16 AI, a company located in Chennai. I will arrange our sales team to contact you for a meeting. May I have your email ID?\"\n"
                 f"Rules: max 30 words total. No lists. Never invent facts, locations, or statistics. Do NOT ask for email."
             )
             res = _fast_groq_call(_qprompt, max_tokens=80)
@@ -3006,8 +2967,6 @@ INSTRUCTION:
                 slots["email_confirmed"] = True
                 res = f"Got it. Spelling your email: {_spelled}. Is that correct?"
             else:
-                # Accept whatever user says — book immediately
-                email = slots.get("email")
                 res = "Perfect! Our team will be in touch shortly to arrange the meeting. Have a great day!"
                 transition_state(session, "meeting_details_collected")
             history.append({"role": "user", "content": message})
