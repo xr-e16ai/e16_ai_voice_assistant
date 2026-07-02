@@ -262,7 +262,7 @@ FAQ_PATTERNS = [
         "patterns": [
             r"^\s*(hi|hello|hey|greetings)\b.*$"
         ],
-        "answer": "Hello! I'm the E16 AI assistant. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Is this a good time to speak?"
+        "answer": "Hello! I'm the E16 AI assistant, a company located in Chennai. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Is this a good time to speak?"
     },
     {
         "patterns": [
@@ -295,7 +295,7 @@ FAQ_PATTERNS = [
             r"is this a (real|human|actual) person",
             r"are you human",
         ],
-        "answer": "I'm an AI sales assistant from E16 AI — not a human, but I can give you all the details you need. We help enterprises automate operations and improve safety using AI. Is this a good time to speak?"
+        "answer": "I'm an AI sales assistant from E16 AI, a company located in Chennai — not a human, but I can give you all the details you need. We help enterprises automate operations and improve safety using AI. Is this a good time to speak?"
     },
     {
         "patterns": [
@@ -2053,11 +2053,14 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
 
     # Immediate rejection exit across ALL states (Priority 1)
     if global_intent == "REJECTION":
+        _pre_rejection_state = session.get("state")
         transition_state(session, "rejection")
         session["finalized"] = True
         wrong_number_keywords = ["wrong number", "wrong person", "not me", "wrong phone"]
         if any(wk in msg_lower for wk in wrong_number_keywords):
             res = "I'm sorry for the inconvenience. I will end the call now. Have a great day."
+        elif _pre_rejection_state == "INTRO":
+            res = "I am sorry to bother you. I am AI Sales Assistant from E16 AI, a company based in Chennai. Have a great day!"
         else:
             res = "I'm sorry to bother you. Have a great day!"
         history.append({"role": "user", "content": message})
@@ -2077,10 +2080,10 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
 
     # Consolidated INTRO gate — handles CHECK_PRESENCE and OTHER before individual handlers.
     # Single Groq refusal check: YES → reject, NO → pitch.
-    if session.get("state") == "INTRO" and not session.get("intro_other_fired") and global_intent in ("CHECK_PRESENCE", "OTHER", "AFFIRMATIVE"):
-        if global_intent == "AFFIRMATIVE":
+    if session.get("state") == "INTRO" and not session.get("intro_other_fired") and global_intent in ("CHECK_PRESENCE", "OTHER", "AFFIRMATIVE", "QUESTION", "REQUEST_MORE_INFO"):
+        if global_intent in ("AFFIRMATIVE", "QUESTION", "REQUEST_MORE_INFO"):
             _refusal_ig = "NO"
-            logger.info(f"🔍 INTRO gate | AFFIRMATIVE → NO (no Groq needed)")
+            logger.info(f"🔍 INTRO gate | {global_intent} → NO (no Groq needed)")
         else:
             _DECLINE_SIGNALS = {"busy", "not", "don't", "dont", "wrong", "stop", "can't", "cant", "bad time", "right now", "later"}
             _has_decline_signal = any(w in msg_lower.split() for w in _DECLINE_SIGNALS)
@@ -2101,7 +2104,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
         if _refusal_ig.startswith("Y"):
             transition_state(session, "rejection")
             session["finalized"] = True
-            res = "I'm sorry to bother you. Have a great day!"
+            res = "I am sorry to bother you. I am AI Sales Assistant from E16 AI, a company based in Chennai. Have a great day!"
         else:
             session["intro_other_fired"] = True
             transition_state(session, "interest_confirmed")
@@ -2140,7 +2143,7 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             else:
                 state_now = session.get("state", "INTRO")
                 if state_now == "INTRO":
-                    res = "Hi! I am AI Sales assistant from E16 AI. Is this a good time to speak?"
+                    res = "Hi! I am AI Sales assistant from E16 AI, a company located in Chennai. Is this a good time to speak?"
                 elif state_now == "DISCOVERY":
                     res = "Yes, I'm here! Let's continue — where were we?"
                 elif state_now in ("MEETING_ASK", "MEETING_SCHEDULING"):
@@ -2168,76 +2171,12 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             res = f"Yes, hello! {last_q}"
             logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
         else:
-            res = "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?"
+            res = "Hi! I am AI Sales Assistant speaking from E16 AI, a company located in Chennai. Is this a good time to speak?"
             logger.info("📡 GREETING-in-INTRO handled (no history) | delivering welcome pitch")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})
         session_store.save(session_id, session)
         return {"response": res, "tier": 1, "streamed": False}
-
-    # QUESTION in INTRO state — user asks something before confirming availability.
-    # Uses a separate intro_question_count (not user_question_count) so INTRO
-    # questions don't eat into the post-INTRO disclosure limit.
-    # After 2 INTRO questions → treat as interested, move to INDUSTRY_PITCH.
-    # If message also contains an affirmative ("yes what is this about") → move immediately.
-    if global_intent in ("QUESTION", "REQUEST_MORE_INFO") and session.get("state") == "INTRO":
-        _intro_context = (
-            "E16 AI builds two core AI products for enterprises:\n"
-            "1. AI-Powered PPE Safety Compliance & Workplace Hazard Detection System — uses computer vision to detect "
-            "PPE non-compliance in real-time, preventing workplace accidents and injuries.\n"
-            "2. AI-Powered Quality Defective Parts Anomaly Detection & Intelligent Part Verification System — detects "
-            "defective parts on production lines in real-time, reducing waste and improving product quality.\n"
-            "These solutions are deployed in manufacturing, automotive, leather, and industrial sectors."
-        )
-        _affirmative_words = {"yes", "yeah", "yep", "sure", "okay", "ok", "absolutely", "definitely"}
-        _has_affirmative = any(w in _affirmative_words for w in msg_lower.split())
-
-        # Increment INTRO-specific counter (separate from post-INTRO user_question_count)
-        _intro_q_count = session.get("intro_question_count", 0) + 1
-        session["intro_question_count"] = _intro_q_count
-        logger.info(f"📡 INTRO question count: {_intro_q_count}")
-
-        _move_forward = _has_affirmative or _intro_q_count >= 1
-
-        # Off-topic questions in INTRO → email ask, never hallucinate
-        _INTRO_OFFTOPIC = {"located", "location", "headquarter", "office", "founded",
-                           "employees", "based", "country", "region", "founder"}
-        if any(w in msg_lower for w in _INTRO_OFFTOPIC):
-            res = "I'm sorry — I'm just an AI assistant from E16 AI, a company located in Chennai. I will arrange our sales team to contact you for a meeting. May I have your email ID?"
-            history.append({"role": "user", "content": message})
-            history.append({"role": "agent", "content": res})
-            session_store.save(session_id, session)
-            return {"response": res, "tier": 1, "streamed": False}
-
-        if _move_forward:
-            transition_state(session, "interest_confirmed")
-            lead_industry = session.get("lead", {}).get("industry", "")
-            if lead_industry:
-                transition_state(session, "industry_provided")
-            logger.info(f"📡 QUESTION-in-INTRO → moving to {session['state']} (affirmative={_has_affirmative}, intro_q={_intro_q_count})")
-            _prompt = (
-                f"You are AI Sales Assistant for E16 AI.\n"
-                f"E16 AI's products:\n{_intro_context}\n\n"
-                f"Prospect asked: \"{message}\"\n"
-                f"Answer in 1–2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI. "
-                f"End with exactly: 'Are there manual processes on your team you'd like to automate or improve?'\n"
-                f"Rules: be warm, direct, max 35 words."
-            )
-        else:
-            _prompt = (
-                f"You are AI Sales Assistant for E16 AI.\n"
-                f"E16 AI's products:\n{_intro_context}\n\n"
-                f"Prospect asked: \"{message}\"\n"
-                f"Answer in 1–2 sentences using ONLY the products above. Never mention XR, VR, AR, or Spatial AI. "
-                f"End with: \"Is this a good time to speak?\"\n"
-                f"Rules: be warm, direct, max 35 words."
-            )
-        res = _fast_groq_call(_prompt, max_tokens=80)
-        logger.info("📡 QUESTION-in-INTRO handled | answered then re-asked availability")
-        history.append({"role": "user", "content": message})
-        history.append({"role": "agent", "content": res})
-        session_store.save(session_id, session)
-        return {"response": res, "tier": 2, "streamed": False}
 
     # Immediate meeting transition across ALL states (Priority 2)
     if global_intent == "MEETING_REQUEST":
@@ -2327,6 +2266,35 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             session_store.save(session_id, session)
             logger.info(f"📧 Global email capture (early) → email={_email_found.group(0)!r}")
             return {"response": _confirm_res, "tier": 1, "streamed": False}
+
+    # Email-response gate — fires whenever bot's last turn asked for email.
+    # YES → start email collection; email provided → already caught above; anything else → end call.
+    if session["state"] not in ("MEETING_SCHEDULING", "MEETING_BOOKED", "CLOSED", "INTRO"):
+        _last_bot_raw = next((h["content"] for h in reversed(history) if h["role"] == "agent"), "")
+        _last_bot_lc = _last_bot_raw.lower()
+        _bot_asked_email = any(kw in _last_bot_lc for kw in ("email", "e-mail", "mail id", "email id", "email address"))
+        if _bot_asked_email:
+            _affirm_set = {"yes", "yeah", "yep", "sure", "ok", "okay", "absolutely", "go ahead", "please", "of course"}
+            _msg_words = set(re.sub(r"[^\w\s]", "", msg_lower).split())
+            _is_affirm = bool(_msg_words & _affirm_set) and len(_msg_words) < 6
+            if _is_affirm:
+                logger.info("✅ User confirmed email ask → moving to MEETING_SCHEDULING")
+                session["meeting_confirmed"] = True
+                session["qualified_lead"] = True
+                session["state"] = "MEETING_SCHEDULING"
+                session["slots"]["meeting_format"] = session["slots"].get("meeting_format") or "Online"
+                _email_prompt = "Could I get your email address so our team can send you the calendar invite?"
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": _email_prompt})
+                session_store.save(session_id, session)
+                return {"response": _email_prompt, "tier": 1, "streamed": False}
+            else:
+                logger.info(f"📵 Non-affirmative after email ask ({message!r}) → ending call")
+                session["finalized"] = True
+                history.append({"role": "user", "content": message})
+                history.append({"role": "agent", "content": "No problem at all. Have a great day!"})
+                session_store.save(session_id, session)
+                return {"response": "No problem at all. Have a great day!", "tier": 1, "streamed": False, "end_call": True}
 
     # Track user question count (post-INTRO only)
     # Count=1 → answer + push to MEETING_ASK (demo ask)
