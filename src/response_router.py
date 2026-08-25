@@ -11,9 +11,10 @@ load_dotenv()
 
 logger = logging.getLogger("ResponseRouter")
 
-# INITIALIZE GROQ - Switched to 8B-Instant for ultra-low latency (< 1s)
+# INITIALIZE GROQ - Using gpt-oss-20b for ultra-low latency (< 1s)
+# (previously llama-3.1-8b-instant, decommissioned by Groq on 2026-08-16)
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-GROQ_MODEL = "llama-3.1-8b-instant" 
+GROQ_MODEL = "openai/gpt-oss-20b"
 
 import dateparser
 import numpy as np
@@ -262,7 +263,7 @@ FAQ_PATTERNS = [
         "patterns": [
             r"^\s*(hi|hello|hey|greetings)\b.*$"
         ],
-        "answer": "Hello! I'm the E16 AI assistant, a company located in Chennai. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Is this a good time to speak?"
+        "answer": "Hello! I'm the E16 AI assistant, a company located in Chennai. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Are you in quality, safety, human resource, maintenance, operations job who takes care of implementing AI ML Artificial Intelligence Machine Learning technology??"
     },
     {
         "patterns": [
@@ -1108,7 +1109,7 @@ def extract_contact_name(message: str) -> Optional[str]:
 
 
 def get_groq_response_with_state(message: str, context: str, session: Dict[str, Any], is_question: bool = False, is_discussion: bool = False, next_discovery_q=None, is_other: bool = False) -> str:
-    """Tier 3: Generate response using Groq + Llama with state machine context."""
+    """Tier 3: Generate response using Groq + gpt-oss-20b with state machine context."""
     history = session["history"]
     is_summary_request = any(word in message.lower() for word in ["summarize", "summarise", "summary"])
     

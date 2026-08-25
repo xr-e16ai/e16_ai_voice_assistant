@@ -44,14 +44,14 @@
 │       └─► _get_response_inner()                                              │
 │           ├─ Tier 1: Canned / template  (< 50 ms, no LLM)                  │
 │           ├─ Tier 2: RAG retrieval      (ChromaDB + Gemini embed)            │
-│           └─ Tier 3: Full LLM           (Groq — LLaMA 3.1 8B Instant)      │
+│           └─ Tier 3: Full LLM           (Groq — gpt-oss-20b)              │
 └──────────────────────────────┬───────────────────────────────────────────────┘
                                │
           ┌────────────────────┼────────────────────┐
           ▼                    ▼                    ▼
 ┌──────────────────┐  ┌─────────────────┐  ┌──────────────────────┐
 │   ChromaDB       │  │  Groq API       │  │  Google Gemini API   │
-│  (vector_store/) │  │  LLaMA 3.1 8B  │  │  gemini-embedding-2  │
+│  (vector_store/) │  │  gpt-oss-20b   │  │  gemini-embedding-2  │
 │  Knowledge base  │  │  Instant        │  │  Intent vectors      │
 │  chunks (300 tok)│  │  < 1s latency   │  │  + RAG queries       │
 └──────────────────┘  └─────────────────┘  └──────────────────────┘
@@ -185,7 +185,7 @@ get_global_intent()
      │        └─► TIER 2  (ChromaDB RAG → top-3 chunks → prompt)
      │
      └─► DISCOVERY / OTHER / complex multi-turn
-              └─► TIER 3  (full Groq LLaMA call, ~1–2 s)
+              └─► TIER 3  (full Groq gpt-oss-20b call, ~1–2 s)
 ```
 
 | Tier | Description          | Latency  | LLM Call |
@@ -329,7 +329,7 @@ Google Sheets API (service account auth)
 |--------------------------|---------------------------------------|
 | `GOOGLE_CREDENTIALS_JSON`| Service account JSON (stringified)    |
 | `GOOGLE_SHEET_ID`        | Spreadsheet ID from the Sheets URL    |
-| `GROQ_API_KEY`           | Groq LLaMA inference                  |
+| `GROQ_API_KEY`           | Groq gpt-oss inference                |
 | `GOOGLE_API_KEY`         | Gemini embeddings                     |
 
 ### Webhook Configuration in Retell
@@ -419,9 +419,11 @@ Multiple `update_only` events fire in rapid succession as ASR refines the same u
 
 After the `update_only` path handles the greeting, Retell still fires `response_required` for the same utterance. The `_update_only_fired` + `_last_processed` check in the `response_required` handler blocks this duplicate without time dependency (time-based dedup can expire if LLM latency exceeds 3 seconds).
 
-### Why Groq LLaMA 3.1 8B-Instant
+### Why Groq gpt-oss-20b
 
 Sales calls require sub-2-second response latency. Groq's hardware inference achieves ~500 tokens/s, keeping Tier 3 responses under 2 seconds. Larger models (70B) were tested and showed 4–6s latency, which kills conversational flow.
+
+(This model was previously `llama-3.1-8b-instant`; Groq decommissioned it on 2026-08-16 and it was replaced in-place with `openai/gpt-oss-20b`. `src/rag_pipeline.py` separately used `llama-3.3-70b-versatile` — also decommissioned the same day — for a fuller conversational RAG chain; that's now `openai/gpt-oss-120b`. That chain is not currently imported by `app.py`, so it isn't in the live request path, but the model reference has been migrated regardless.)
 
 ### Why Gemini embeddings for RAG + intent
 
