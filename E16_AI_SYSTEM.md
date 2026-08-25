@@ -71,7 +71,7 @@ The conversation advances through 8 states. Each state controls which intent pat
                                      ▼
                               ┌─────────────┐
                               │    INTRO    │  ◄── Welcome TTS plays
-                              └──────┬──────┘     "Is this a good time to talk?"
+                              └──────┬──────┘     "Am I speaking with the right job role like human resource, safety personnel"
                                      │ interest_confirmed
                                      ▼
                          ┌───────────────────────┐
@@ -202,7 +202,7 @@ get_global_intent()
 Retell WebSocket
      │
      ├── call_details ────────────────► Send welcome message
-     │                                   "Hi! This is Alex from E16 AI..."
+     │                                   "Hi! This is AI Assitant from E16 AI..."
      │
      ├── response_required ───────────► Dedup check
      │                                     │
