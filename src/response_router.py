@@ -263,7 +263,7 @@ FAQ_PATTERNS = [
         "patterns": [
             r"^\s*(hi|hello|hey|greetings)\b.*$"
         ],
-        "answer": "Hello! I'm the E16 AI assistant, a company located in Chennai. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Are you in quality, safety, human resource, maintenance, operations job who takes care of implementing AI ML Artificial Intelligence Machine Learning technology??"
+        "answer": "Hello! I'm the E16 AI assistant, a company located in Chennai. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Are you in quality, safety, human resource, maintenance, operations job role, who takes care of implementing AI ML Artificial Intelligence Machine Learning technology??"
     },
     {
         "patterns": [

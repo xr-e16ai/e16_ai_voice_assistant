@@ -439,7 +439,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     welcome_msg = {
         "response_type": "response",
         "response_id": 0,
-        "content": "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
+        "content": "Hi! I am AI Sales Assistant speaking from E16 AI.",
         "content_complete": True,
         "end_call": False
     }
@@ -527,7 +527,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
-                    "content": "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
+                    "content": "Hi! I am AI Sales Assistant speaking from E16 AI, company located in Chennai",
                     "content_complete": True,
                     "end_call": False
                 }

@@ -202,7 +202,7 @@ get_global_intent()
 Retell WebSocket
      │
      ├── call_details ────────────────► Send welcome message
-     │                                   "Hi! This is AI Assitant from E16 AI..."
+     │                                   "Hi! This is AI Assistant from E16 AI company..."
      │
      ├── response_required ───────────► Dedup check
      │                                     │
