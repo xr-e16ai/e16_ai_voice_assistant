@@ -68,6 +68,14 @@ session_store = SessionStore()
 # GREETING-in-INTRO fallback below. Do not remove either product sentence.
 MANDATORY_WELCOME_PITCH = (
     "Hi! I'm the AI Sales Assistant from E16 AI, a company based in Chennai. "
+    "We help companies to improve safety and digitise quality detections. The AI ML Powered PPE Safety System to catch non-compliance in real time and prevent workplace accidents. The AI ML Powered Quality Anomaly Detection System detects defective parts in real time. Are you in quality, safety, human resource, maintenance, operations job role, who takes care of implementing AI ML Artificial Intelligence Machine Learning technology?"
+)
+
+# PRODUCT/SERVICE CLARIFICATION SPEECH — single source of truth, delivered verbatim
+# (never LLM-paraphrased) whenever the prospect asks for more clarification on what
+# E16 AI's products/services actually do, at any point after the welcome pitch.
+# Matched in FAQ_PATTERNS below. Do not alter the wording — deliver as-is.
+PRODUCT_SERVICE_CLARIFICATION = (
     "We help enterprises automate operations and improve safety — our AI-Powered PPE "
     "Safety Compliance & Workplace Hazard Detection System uses computer vision to catch "
     "PPE non-compliance in real time and prevent workplace accidents, and our AI-Powered "
@@ -280,7 +288,7 @@ FAQ_PATTERNS = [
         "patterns": [
             r"^\s*(hi|hello|hey|greetings)\b.*$"
         ],
-        "answer": "Hello! I'm the E16 AI assistant, a company located in Chennai. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Are you in quality, safety, human resource, maintenance, operations job role, who takes care of implementing AI ML Artificial Intelligence Machine Learning technology??"
+        "answer": "Hello! I'm the E16 AI assistant, a company located in Chennai. We build AI (Artificial Intelligence) and ML (Machine Learning) solutions for enterprises. Are you in quality, safety, human resource, maintenance, operations job role, who takes care of implementing AI ML Artificial Intelligence Machine Learning technology?"
     },
     {
         "patterns": [
@@ -303,6 +311,23 @@ FAQ_PATTERNS = [
             r"\bwhat do you guys do\b",
         ],
         "answer": "We help enterprises prevent workplace accidents with our AI-Powered PPE Safety Compliance & Workplace Hazard Detection System, and improve product quality with our AI-Powered Quality Defective Parts Anomaly Detection System. Are there manual processes on your team you'd like to automate or improve?"
+    },
+    {
+        # Prospect asking for more clarification on the products/services themselves
+        # (distinct from "who are you" identity questions above). Answered with the
+        # exact mandated PRODUCT_SERVICE_CLARIFICATION speech, verbatim, every time.
+        "patterns": [
+            r"\btell me more about (your |)(products?|services?|solutions?)\b",
+            r"\b(more|further) (details?|information|info)\s*(about|on)\s*(your |)(products?|services?|solutions?)\b",
+            r"\bwhat (products?|services?|solutions?) do you (offer|provide|have|sell)\b",
+            r"\bcan you (explain|elaborate on|tell me more about) (your |)(products?|services?|solutions?)\b",
+            r"\bexplain (your |)(products?|services?|solutions?)\b",
+            r"\b(more|clarif\w*) (about|on) (your |)(products?|services?|solutions?)\b",
+            r"\bwhat (exactly )?do (your |)(products?|services?|solutions?) do\b",
+            r"\btell me more about what you (offer|do|provide)\b",
+            r"\bcan you (give|provide) (me )?(more )?(details?|information|info) (about|on) (your |)(products?|services?|solutions?)\b",
+        ],
+        "answer": PRODUCT_SERVICE_CLARIFICATION
     },
     {
         "patterns": [
