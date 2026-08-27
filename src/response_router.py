@@ -59,6 +59,23 @@ class SessionStore:
 
 session_store = SessionStore()
 
+# MANDATORY WELCOME PITCH — single source of truth, delivered verbatim on every call,
+# immediately after the greeting. Both product pitches must reach every prospect
+# without fail, so this text is hardcoded rather than LLM-generated (which can
+# drop/merge/truncate instructions) and is NOT gated behind the multi-turn
+# INTRO → INDUSTRY_COLLECTION → INDUSTRY_PITCH state progression, which a prospect
+# may never complete. Used by app.py for every welcome send, and by the
+# GREETING-in-INTRO fallback below. Do not remove either product sentence.
+MANDATORY_WELCOME_PITCH = (
+    "Hi! I'm the AI Sales Assistant from E16 AI, a company based in Chennai. "
+    "We help enterprises automate operations and improve safety — our AI-Powered PPE "
+    "Safety Compliance & Workplace Hazard Detection System uses computer vision to catch "
+    "PPE non-compliance in real time and prevent workplace accidents, and our AI-Powered "
+    "Quality Defective Parts Anomaly Detection & Intelligent Part Verification System "
+    "detects defective parts on the production line in real time to cut waste and improve "
+    "product quality."
+)
+
 def validate_business_rules(session: Dict[str, Any], action: str, state_after: str = None) -> bool:
     """Validates business rules before allowing a state transition or action."""
     if action == "request_email" and not session.get("meeting_confirmed"):
@@ -123,7 +140,7 @@ INTENT_EXAMPLES = {
         "bye", "talk later", "thanks", "see you", "goodbye", "nothing else", "perfect"
     ],
     "discovery": [
-        "tell me more", "explain that", "give me details", "how does it work",
+        "tell me more", "what is regarding", "Hello", "what subject", "this is for what", "explain that", "give me details", "how does it work",
         "what projects have you done", "tell me about eduverse", "how do you help"
     ],
     "question": [
@@ -2172,7 +2189,9 @@ def _get_response_inner(message: str, session_id: str, vector_store) -> Dict[str
             res = f"Yes, hello! {last_q}"
             logger.info("📡 GREETING-in-INTRO handled (welcome already sent) | re-asking pending question")
         else:
-            res = "Hi! I am AI Sales Assistant speaking from E16 AI, a company located in Chennai. Is this a good time to speak?"
+            res = MANDATORY_WELCOME_PITCH
+            session["company_pitch_delivered"] = True
+            session["pitch_delivered"] = True
             logger.info("📡 GREETING-in-INTRO handled (no history) | delivering welcome pitch")
         history.append({"role": "user", "content": message})
         history.append({"role": "agent", "content": res})

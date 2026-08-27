@@ -27,7 +27,7 @@ else:
 
 # 3. LOCAL IMPORTS
 from src.embeddings import get_vector_store
-from src.response_router import get_response, session_store
+from src.response_router import get_response, session_store, MANDATORY_WELCOME_PITCH
 
 # 4. FASTAPI SETUP
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -435,11 +435,14 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     logger.info(f"☎️ Retell WebSocket connected: {call_id}")
 
     # Send welcome immediately on connection — no dependency on call_details firing.
-    # This guarantees the user hears something before saying hello.
+    # This guarantees the user hears something before saying hello, AND that the two
+    # mandatory product pitches (baked into MANDATORY_WELCOME_PITCH) are delivered
+    # unconditionally, before any LLM call or multi-turn state transition can fail to
+    # reach them.
     welcome_msg = {
         "response_type": "response",
         "response_id": 0,
-        "content": "Hi! I am AI Sales Assistant speaking from E16 AI.",
+        "content": MANDATORY_WELCOME_PITCH,
         "content_complete": True,
         "end_call": False
     }
@@ -447,6 +450,11 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     # Seed history with the welcome so GREETING-in-INTRO re-asks the correct question
     session = session_store.get(call_id)
     session["history"].append({"role": "agent", "content": welcome_msg["content"]})
+    # Ground-truth the delivery flags now — the pitch has actually been spoken,
+    # verbatim, deterministically. Do not wait for downstream state/LLM logic to
+    # (possibly never) mark this.
+    session["company_pitch_delivered"] = True
+    session["pitch_delivered"] = True
 
     # Fetch call metadata from Retell REST API — only source of phone/lead data
     # since Custom LLM WebSocket events never include call object or metadata.
@@ -524,15 +532,13 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                     session_store.save(call_id, session)
                     logger.info(f"📋 Lead loaded: name={session['lead']['name']} | company={session['lead']['company']} | industry={session['lead']['industry']}")
 
-                welcome = {
-                    "response_type": "response",
-                    "response_id": 0,
-                    "content": "Hi! I am AI Sales Assistant speaking from E16 AI, company located in Chennai",
-                    "content_complete": True,
-                    "end_call": False
-                }
-                await websocket.send_text(json.dumps(welcome))
-                logger.info("👋 Welcome message sent")
+                # NOTE: the welcome (with the mandatory pitch) is NOT re-sent here.
+                # It was already sent unconditionally right after websocket.accept(),
+                # before this loop started listening for call_details — so a second
+                # send here would always be a duplicate, never a fallback. Sending it
+                # twice with the same response_id=0 caused the prospect to hear the
+                # welcome pitch spoken back-to-back on every call where call_details
+                # fires (the common case). See the on-connect welcome above.
 
             elif interaction_type == "response_required":
                 transcript = data.get("transcript", [])
