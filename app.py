@@ -27,7 +27,7 @@ else:
 
 # 3. LOCAL IMPORTS
 from src.embeddings import get_vector_store
-from src.response_router import get_response, session_store, MANDATORY_WELCOME_PITCH
+from src.response_router import get_response, session_store
 
 # 4. FASTAPI SETUP
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -86,8 +86,9 @@ async def call_complete(payload: dict):
     has_slots = any(slots.values()) if slots else False
     state = session.get("state", "INTRO")
     
-    # A lead is interested if sentiment is positive OR if slots/scheduling was initiated
-    is_interested = (sentiment.lower() == "positive" or state in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or has_slots)
+    # A lead is interested if sentiment is positive, they gave an email, or the
+    # call reached the email-collection stage (implies they engaged past the pitch).
+    is_interested = (sentiment.lower() == "positive" or state == "EMAIL_COLLECTION" or has_slots)
     status = "Interested - Follow Up" if is_interested else "Not Interested"
     
     # 4. Date & Time
@@ -435,10 +436,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     logger.info(f"☎️ Retell WebSocket connected: {call_id}")
 
     # Send welcome immediately on connection — no dependency on call_details firing.
-    # This guarantees the user hears something before saying hello, AND that the two
-    # mandatory product pitches (baked into MANDATORY_WELCOME_PITCH) are delivered
-    # unconditionally, before any LLM call or multi-turn state transition can fail to
-    # reach them.
+    # This guarantees the user hears something before saying hello.
     welcome_msg = {
         "response_type": "response",
         "response_id": 0,
@@ -447,7 +445,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
         "end_call": False
     }
     await websocket.send_text(json.dumps(welcome_msg))
-    # Seed history with the welcome so GREETING-in-INTRO re-asks the correct question
+    # Seed history with the welcome so the state machine sees it as the first turn
     session = session_store.get(call_id)
     session["history"].append({"role": "agent", "content": welcome_msg["content"]})
     # Ground-truth the delivery flags now — the pitch has actually been spoken,
@@ -532,13 +530,15 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                     session_store.save(call_id, session)
                     logger.info(f"📋 Lead loaded: name={session['lead']['name']} | company={session['lead']['company']} | industry={session['lead']['industry']}")
 
-                # NOTE: the welcome (with the mandatory pitch) is NOT re-sent here.
-                # It was already sent unconditionally right after websocket.accept(),
-                # before this loop started listening for call_details — so a second
-                # send here would always be a duplicate, never a fallback. Sending it
-                # twice with the same response_id=0 caused the prospect to hear the
-                # welcome pitch spoken back-to-back on every call where call_details
-                # fires (the common case). See the on-connect welcome above.
+                welcome = {
+                    "response_type": "response",
+                    "response_id": 0,
+                    "content": "Hi! I am AI Sales Assistant speaking from E16 AI, company located in Chennai",
+                    "content_complete": True,
+                    "end_call": False
+                }
+                await websocket.send_text(json.dumps(welcome))
+                logger.info("👋 Welcome message sent")
 
             elif interaction_type == "response_required":
                 transcript = data.get("transcript", [])
@@ -656,8 +656,10 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                                    "content": "Have a great day!", "content_complete": True, "end_call": True}
                 else:
                     logger.info(f"🔇 Silence count={silence_count} → email ask")
+                    session["state"] = "EMAIL_COLLECTION"
+                    session_store.save(call_id, session)
                     silence_msg = {"response_type": "response", "response_id": 0,
-                                   "content": "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?",
+                                   "content": "I'm sorry — I'm just an AI assistant. " + EMAIL_ASK,
                                    "content_complete": True, "end_call": False}
                 await websocket.send_text(json.dumps(silence_msg))
 
