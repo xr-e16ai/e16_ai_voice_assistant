@@ -21,9 +21,10 @@ def get_session_history(session_id: str):
     return store[session_id]
 
 def get_conversational_rag_chain():
-    # Use Llama 3 on Groq for ultra-low latency
+    # Use gpt-oss-120b on Groq for the fuller conversational RAG chain
+    # (previously llama-3.3-70b-versatile, decommissioned by Groq on 2026-08-16)
     llm = ChatGroq(
-        model="llama-3.3-70b-versatile",
+        model="openai/gpt-oss-120b",
         temperature=0.2,
         max_tokens=1024
     )
