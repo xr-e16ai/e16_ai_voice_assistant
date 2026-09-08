@@ -27,7 +27,7 @@ else:
 
 # 3. LOCAL IMPORTS
 from src.embeddings import get_vector_store
-from src.response_router import get_response, session_store
+from src.response_router import get_response, session_store, MANDATORY_WELCOME_PITCH, EMAIL_ASK
 
 # 4. FASTAPI SETUP
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -86,8 +86,9 @@ async def call_complete(payload: dict):
     has_slots = any(slots.values()) if slots else False
     state = session.get("state", "INTRO")
     
-    # A lead is interested if sentiment is positive OR if slots/scheduling was initiated
-    is_interested = (sentiment.lower() == "positive" or state in ["MEETING_SCHEDULING", "MEETING_BOOKED"] or has_slots)
+    # A lead is interested if sentiment is positive, they gave an email, or the
+    # call reached the email-collection stage (implies they engaged past the pitch).
+    is_interested = (sentiment.lower() == "positive" or state == "EMAIL_COLLECTION" or has_slots)
     status = "Interested - Follow Up" if is_interested else "Not Interested"
     
     # 4. Date & Time
@@ -439,14 +440,19 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
     welcome_msg = {
         "response_type": "response",
         "response_id": 0,
-        "content": "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
+        "content": MANDATORY_WELCOME_PITCH,
         "content_complete": True,
         "end_call": False
     }
     await websocket.send_text(json.dumps(welcome_msg))
-    # Seed history with the welcome so GREETING-in-INTRO re-asks the correct question
+    # Seed history with the welcome so the state machine sees it as the first turn
     session = session_store.get(call_id)
     session["history"].append({"role": "agent", "content": welcome_msg["content"]})
+    # Ground-truth the delivery flags now — the pitch has actually been spoken,
+    # verbatim, deterministically. Do not wait for downstream state/LLM logic to
+    # (possibly never) mark this.
+    session["company_pitch_delivered"] = True
+    session["pitch_delivered"] = True
 
     # Fetch call metadata from Retell REST API — only source of phone/lead data
     # since Custom LLM WebSocket events never include call object or metadata.
@@ -527,7 +533,7 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                 welcome = {
                     "response_type": "response",
                     "response_id": 0,
-                    "content": "Hi! I am AI Sales Assistant speaking from E16 AI. Is this a good time to speak?",
+                    "content": "Hi! I am AI Sales Assistant speaking from E16 AI, company located in Chennai",
                     "content_complete": True,
                     "end_call": False
                 }
@@ -650,8 +656,10 @@ async def websocket_endpoint(websocket: WebSocket, call_id: str):
                                    "content": "Have a great day!", "content_complete": True, "end_call": True}
                 else:
                     logger.info(f"🔇 Silence count={silence_count} → email ask")
+                    session["state"] = "EMAIL_COLLECTION"
+                    session_store.save(call_id, session)
                     silence_msg = {"response_type": "response", "response_id": 0,
-                                   "content": "I'm sorry — I'm just an AI assistant. I will arrange our sales team to contact you for a meeting. May I have your email ID?",
+                                   "content": "I'm sorry — I'm just an AI assistant. " + EMAIL_ASK,
                                    "content_complete": True, "end_call": False}
                 await websocket.send_text(json.dumps(silence_msg))
 
